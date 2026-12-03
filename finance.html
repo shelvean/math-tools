@@ -665,6 +665,12 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
         </div>
 
         <div class="formula-card">
+          <h3>Future Value of a Loan (Balance Owed)</h3>
+          <p>The balance still owed at the end of the term. A positive value is a balloon payment; if the payments clear the loan early, the calculator shows when it is paid off instead. With payments at the beginning of each period, replace \(PMT\) by \(PMT(1+r)\).</p>
+          <div class="math">\[FV = PV(1+r)^N - PMT \times \dfrac{(1+r)^N-1}{r}\]</div>
+        </div>
+
+        <div class="formula-card">
           <h3>Number of Periods (N)</h3>
           <p>The total count of payment or compounding intervals to pay off a loan or reach a target. For a 30-year monthly mortgage, N = 360.</p>
           <div class="math">\[N = \dfrac{\ln\left(\dfrac{PMT}{PMT - PV \cdot r}\right)}{\ln(1+r)}\]</div>
@@ -967,7 +973,7 @@ function updateUI() {
   const solveEl = $('#solve');
 
   if (mode === 'loan') {
-    solveEl.innerHTML = '<option value="PMT">Payment (PMT)</option><option value="PV">Principal (PV)</option><option value="RATE">Interest Rate</option><option value="N">Periods (N)</option><option value="T">Time in Years (t)</option>';
+    solveEl.innerHTML = '<option value="PMT">Payment (PMT)</option><option value="PV">Principal (PV)</option><option value="FV">Future Value (balance owed)</option><option value="RATE">Interest Rate</option><option value="N">Periods (N)</option><option value="T">Time in Years (t)</option>';
     $('#pv-lbl').textContent = 'Loan Amount';
     $('#pmt-lbl').textContent = 'Payment Amount';
     $('#amort-title').textContent = 'Amortization Schedule';
@@ -987,7 +993,7 @@ function updateUI() {
   $('#fv-grp').classList.toggle('hidden', !(mode === 'savings' && (state.solve === 'PV' || state.solve === 'PMT' || timeSolve)));
   $('#rate-grp').classList.toggle('hidden', state.solve === 'RATE');
   $('#term-grp').classList.toggle('hidden', timeSolve);
-  $('#pmt-grp').classList.toggle('hidden', !(state.solve === 'PV' || state.solve === 'RATE' || timeSolve || (mode === 'savings' && state.solve !== 'PMT')));
+  $('#pmt-grp').classList.toggle('hidden', !(state.solve === 'PV' || state.solve === 'RATE' || timeSolve || (mode === 'loan' && state.solve === 'FV') || (mode === 'savings' && state.solve !== 'PMT')));
 }
 
 function fmt(v) { return isNaN(v) ? '$0.00' : '$' + Math.abs(v).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2}); }
@@ -1103,27 +1109,55 @@ function calc() {
       const sol = solvePeriods('loan', pv, 0, pmt, er, isBegin);
       res.err = sol.err; res.n_calc = sol.err ? 0 : sol.n; res.nYrs = res.n_calc / ppy;
       res.pv = pv; res.pmt = pmt; res.totalPay = pmt * res.n_calc; res.totalInt = sol.err ? 0 : res.totalPay - pv;
+    } else if (solve === 'FV') {
+      // Balance owed at the end of the term (time N), the standard TVM future value of a loan:
+      //   FV = PV(1+i)^N - PMT'((1+i)^N - 1)/i,  PMT' = PMT(1+i) for payments at the beginning.
+      // FV > 0 is a balloon still owed; FV < 0 means the payments clear the loan early.
+      const grow = Math.pow(1 + er, N);
+      const pmtFV = Math.abs(er) < 1e-14 ? pmt * N : pmt * adj * (grow - 1) / er;
+      res.fv = pv * grow - pmtFV;
+      res.pv = pv; res.pmt = pmt;
+      if (res.fv < -0.005) {
+        const sol = solvePeriods('loan', pv, 0, pmt, er, isBegin);
+        res.payoffN = sol.err ? N : sol.n; res.overpay = -res.fv;
+        res.totalPay = pmt * res.payoffN; res.totalInt = res.totalPay - pv;
+      } else {
+        res.fv = Math.max(0, res.fv);
+        res.totalPay = pmt * N; res.totalInt = res.totalPay + res.fv - pv;
+      }
     }
     // Schedule
     if (res.pmt && solve !== 'N' && solve !== 'T' && !res.err) {
       let bal = res.pv || pv;
       const pr = solve === 'RATE' ? res.g : er;
       
+      const fvSolve = solve === 'FV';
       if (isBegin) {
         // Begin: payment at start of each period
         for (let i = 1; i <= Math.min(N, 360); i++) {
           const int = (i === 1) ? 0 : bal * pr; // no interest on first payment
-          const prin = res.pmt - int;
+          let pay = res.pmt;
+          if (fvSolve && bal + int <= pay) pay = bal + int; // final, partial payment
+          const prin = pay - int;
           bal = Math.max(0, bal - prin);
-          res.schedule.push({i, pay: res.pmt, prin, int, bal});
+          res.schedule.push({i, pay, prin, int, bal});
+          if (fvSolve && bal === 0) break;
+        }
+        // The last period's interest accrues after its payment; show it so the table ends at FV.
+        if (fvSolve && bal > 0 && N <= 360) {
+          const int = bal * pr; bal += int;
+          res.schedule.push({i: 'End', pay: 0, prin: -int, int, bal});
         }
       } else {
         // End: payment at end of each period
         for (let i = 1; i <= Math.min(N, 360); i++) {
           const int = bal * pr;
-          const prin = res.pmt - int;
+          let pay = res.pmt;
+          if (fvSolve && bal + int <= pay) pay = bal + int; // final, partial payment
+          const prin = pay - int;
           bal = Math.max(0, bal - prin);
-          res.schedule.push({i, pay: res.pmt, prin, int, bal});
+          res.schedule.push({i, pay, prin, int, bal});
+          if (fvSolve && bal === 0) break;
         }
       }
     }
@@ -1216,6 +1250,19 @@ function render() {
   if (mode === 'loan') {
     if (solve === 'PMT') { lbl = `${pmtFreq} Payment`; val = fmt(res.pmt); }
     else if (solve === 'PV') { lbl = 'Loan Amount'; val = fmt(res.pv); }
+    else if (solve === 'FV') {
+      lbl = 'Balance Owed at End of Term (FV)';
+      if (res.overpay) {
+        val = fmt(0);
+        extra = `Paid off early, after ${res.payoffN.toFixed(1)} payments (about ${fmtYears(res.payoffN / ppy)}). Paying for the full term would overpay by ${fmt(res.overpay)}.`;
+      } else if (res.fv > res.pv) {
+        extra = `The payment is less than the interest, so the balance grows above the ${fmt(res.pv)} borrowed.`;
+        val = fmt(res.fv);
+      } else {
+        val = fmt(res.fv);
+        extra = res.fv < 0.005 ? '(the payments exactly pay off the loan)' : `(a balloon payment due with the last payment; ${fmt(res.pv - res.fv)} of principal repaid)`;
+      }
+    }
     else if (solve === 'RATE') {
       lbl = 'Interest Rate (APR)';
       if (res.err) { val = '-'; extra = res.err; }
@@ -1245,7 +1292,11 @@ function render() {
 
   // Stats
   let stats = '';
-  if (mode === 'loan') {
+  if (mode === 'loan' && solve === 'FV') {
+    stats = `<div class="stat"><p class="stat-label">${res.overpay ? 'Payments to Payoff' : 'Total Payments'}</p><p class="stat-value">${fmt(res.totalPay)}</p></div>
+             <div class="stat"><p class="stat-label">Interest Charged</p><p class="stat-value cost">${fmt(Math.abs(res.totalInt))}</p></div>
+             <div class="stat"><p class="stat-label">Balance Owed (FV)</p><p class="stat-value">${fmt(res.overpay ? 0 : res.fv)}</p></div>`;
+  } else if (mode === 'loan') {
     stats = `<div class="stat"><p class="stat-label">Principal</p><p class="stat-value">${fmt(res.pv||state.pv)}</p></div>
              <div class="stat"><p class="stat-label">Total Interest</p><p class="stat-value cost">${fmt(Math.abs(res.totalInt))}</p></div>
              <div class="stat"><p class="stat-label">Total Cost</p><p class="stat-value">${fmt(Math.abs(res.totalPay))}</p></div>`;
@@ -1311,6 +1362,27 @@ Interest Earned: ${fmt(Math.abs(res.totalInt))}
 
 Starting with ${fmt(Math.abs(res.pv||state.pv))} and depositing ${fmt(Math.abs(res.pmt||state.pmt))} at the ${timing === 'begin' ? 'beginning' : 'end'} of each period, your investment grows to ${fmt(Math.abs(res.fv||state.fv))} after ${years.toFixed(2)} years.`;
   }
+  if (mode === 'loan' && solve === 'FV') {
+    const when = timing === 'begin' ? 'beginning' : 'end';
+    stmt = `LOAN ANALYSIS
+
+Principal: ${fmt(res.pv)}
+APR: ${state.rate}%
+Term: ${years.toFixed(2)} years (${periods} periods)
+Compounding: ${compStmt}
+Payments: ${ppyStmt}
+Payment Timing: ${timingDesc}
+Payment: ${fmt(res.pmt)}
+
+RESULTS
+Balance owed at end of term (FV): ${fmt(res.overpay ? 0 : res.fv)}
+${res.overpay ? 'Payments to payoff' : 'Total payments'}: ${fmt(res.totalPay)}
+Interest charged: ${fmt(Math.abs(res.totalInt))}
+
+` + (res.overpay
+      ? `Paying ${fmt(res.pmt)} at the ${when} of each period pays off the loan after ${res.payoffN.toFixed(1)} payments (about ${fmtYears(res.payoffN / ppy)}), before the ${years.toFixed(2)}-year term ends. Continuing for the full term would overpay by ${fmt(res.overpay)}.`
+      : `After paying ${fmt(res.pmt)} at the ${when} of each period for ${periods} periods, you still owe ${fmt(res.fv)} at the end of the term${res.fv > res.pv ? ', more than the amount borrowed, because each payment is less than the interest charged' : ''}.`);
+  }
   if (res.err) stmt = `${mode === 'loan' ? 'LOAN' : 'SAVINGS'} ANALYSIS\n\n${res.err}`;
   $('#statement').textContent = stmt;
 
@@ -1319,7 +1391,9 @@ Starting with ${fmt(Math.abs(res.pv||state.pv))} and depositing ${fmt(Math.abs(r
     $('#tbl-head').innerHTML = '<tr><th>Period</th><th>Payment</th><th>Principal</th><th>Interest</th><th>Balance</th></tr>';
     const initRow = `<tr><td>-</td><td>-</td><td>-</td><td>-</td><td>${fmt(res.pv || state.pv)}</td></tr>`;
     $('#tbl-body').innerHTML = initRow + res.schedule.map(r =>
-      `<tr><td>${r.i}</td><td>${fmt(r.pay)}</td><td class="principal">${fmt(r.prin)}</td><td class="interest">${r.int === 0 ? '$0.00' : fmt(r.int)}</td><td>${fmt(r.bal)}</td></tr>`
+      r.i === 'End'
+        ? `<tr><td>End</td><td>-</td><td class="principal">-</td><td class="interest">${fmt(r.int)}</td><td>${fmt(r.bal)}</td></tr>`
+        : `<tr><td>${r.i}</td><td>${fmt(r.pay)}</td><td class="principal">${fmt(r.prin)}</td><td class="interest">${r.int === 0 ? '$0.00' : fmt(r.int)}</td><td>${fmt(r.bal)}</td></tr>`
     ).join('');
   } else {
     $('#tbl-head').innerHTML = '<tr><th>Period</th><th>Deposit</th><th>Interest</th><th>Balance</th></tr>';
