@@ -1025,6 +1025,40 @@ function solvePeriods(mode, pv, fv, pmt, i, isBegin) {
   return { n };
 }
 
+/* Loan payment per period for a periodic rate g over N periods (stable for tiny g).
+   Payments at the beginning of the period (annuity due) are the ordinary payment / (1+g). */
+function loanPayment(pv, g, N, isBegin) {
+  if (Math.abs(g) < 1e-14) return pv / N;
+  const ord = pv * g / -Math.expm1(-N * Math.log1p(g));
+  return isBegin ? ord / (1 + g) : ord;
+}
+
+/* Solve for the effective rate per payment period g with loanPayment(pv, g, N) = pmt.
+   The payment increases strictly with g, so bracket the root and bisect: this cannot
+   diverge, unlike Newton from a fixed guess. Returns { g } or { err }. */
+function solveLoanRate(pv, pmt, N, isBegin) {
+  if (pv <= 0) return { err: 'Enter a positive loan amount.' };
+  if (pmt <= 0) return { err: 'Enter a positive payment.' };
+  if (!(N > 0)) return { err: 'Enter a positive term.' };
+  const total = pmt * N;
+  if (Math.abs(total - pv) <= 1e-9 * pv) return { g: 0 };
+  if (total < pv) return { err: `The ${Math.round(N*100)/100} payments total ${fmt(total)}, less than the ${fmt(pv)} borrowed, so no positive interest rate fits.` };
+  let lo = 0, hi = 1;
+  while (loanPayment(pv, hi, N, isBegin) < pmt && hi < 1e6) hi *= 2;
+  if (loanPayment(pv, hi, N, isBegin) < pmt) return { err: 'No interest rate fits these inputs.' };
+  for (let k = 0; k < 200 && hi - lo > 1e-15 * Math.max(1, hi); k++) {
+    const mid = (lo + hi) / 2;
+    if (loanPayment(pv, mid, N, isBegin) < pmt) lo = mid; else hi = mid;
+  }
+  return { g: (lo + hi) / 2 };
+}
+
+/* Convert an effective rate per payment period back to the nominal annual rate (APR)
+   for the selected compounding, the inverse of how calc() builds er from the APR. */
+function aprFromPeriodic(g, ppy, comp, cont) {
+  return cont ? ppy * Math.log1p(g) : comp * Math.expm1((ppy / comp) * Math.log1p(g));
+}
+
 function fmtYears(y) {
   const months = Math.round(y * 12), yy = Math.floor(months / 12), mm = months % 12;
   const parts = [];
@@ -1056,14 +1090,11 @@ function calc() {
       res.pv = isBegin ? pvOrd * adj : pvOrd;
       res.pmt = pmt; res.totalPay = pmt * N; res.totalInt = res.totalPay - res.pv;
     } else if (solve === 'RATE') {
-      let g = 0.005;
-      for (let i = 0; i < 100; i++) {
-        const pmtAdj = isBegin ? pmt * (1+g) : pmt;
-        const f = pv * (g * Math.pow(1+g,N)) / (Math.pow(1+g,N)-1) - pmtAdj;
-        const df = pv * (Math.pow(1+g,N)*(1-N*g) + N*g*Math.pow(1+g,N-1)) / Math.pow(Math.pow(1+g,N)-1,2);
-        const ng = g - f/df; if (Math.abs(ng-g) < 1e-9) break; g = ng;
-      }
-      res.rate = g * ppy * 100; res.pv = pv; res.pmt = pmt; res.totalPay = pmt * N; res.totalInt = res.totalPay - pv;
+      const sol = solveLoanRate(pv, pmt, N, isBegin);
+      res.err = sol.err;
+      res.g = sol.err ? 0 : sol.g;
+      res.rate = sol.err ? 0 : aprFromPeriodic(res.g, ppy, comp, cont) * 100;
+      res.pv = pv; res.pmt = pmt; res.totalPay = pmt * N; res.totalInt = sol.err ? 0 : res.totalPay - pv;
     } else if (solve === 'N') {
       const pmtEff = isBegin ? pmt * (1+er) : pmt;
       res.n_calc = er === 0 ? pv/pmtEff : Math.log(pmtEff/(pmtEff-pv*er)) / Math.log(1+er);
@@ -1074,9 +1105,9 @@ function calc() {
       res.pv = pv; res.pmt = pmt; res.totalPay = pmt * res.n_calc; res.totalInt = sol.err ? 0 : res.totalPay - pv;
     }
     // Schedule
-    if (res.pmt && solve !== 'N' && solve !== 'T') {
+    if (res.pmt && solve !== 'N' && solve !== 'T' && !res.err) {
       let bal = res.pv || pv;
-      const pr = er;
+      const pr = solve === 'RATE' ? res.g : er;
       
       if (isBegin) {
         // Begin: payment at start of each period
@@ -1185,7 +1216,11 @@ function render() {
   if (mode === 'loan') {
     if (solve === 'PMT') { lbl = `${pmtFreq} Payment`; val = fmt(res.pmt); }
     else if (solve === 'PV') { lbl = 'Loan Amount'; val = fmt(res.pv); }
-    else if (solve === 'RATE') { lbl = 'Interest Rate'; val = (res.rate||0).toFixed(4)+'%'; }
+    else if (solve === 'RATE') {
+      lbl = 'Interest Rate (APR)';
+      if (res.err) { val = '-'; extra = res.err; }
+      else { val = res.rate.toFixed(4)+'%'; extra = `(${(res.g*100).toFixed(4)}% per payment period)`; }
+    }
     else if (solve === 'T') {
       lbl = 'Time Required';
       if (res.err) { val = '-'; extra = res.err; }
@@ -1226,7 +1261,8 @@ function render() {
   const timingText = timing === 'begin' ? 'Beginning' : 'End';
   const compText = cont ? 'Continuous' : compNames[comp] || comp+'×/yr';
   $('#comp-info').innerHTML = `Compounding: ${compText} · ${mode === 'loan' ? 'Payments' : 'Deposits'}: ${pmtFreq} · ${timingText} of period`;
-  const eff = cont ? (Math.exp(rate/100)-1)*100 : (Math.pow(1+rate/100/comp,comp)-1)*100;
+  const aprShown = (mode === 'loan' && solve === 'RATE' && !res.err) ? res.rate : rate;
+  const eff = cont ? (Math.exp(aprShown/100)-1)*100 : (Math.pow(1+aprShown/100/comp,comp)-1)*100;
   $('#eff-rate').textContent = eff.toFixed(4)+'%';
 
   // Update ppy label based on mode
@@ -1244,7 +1280,7 @@ function render() {
     stmt = `LOAN ANALYSIS
 
 Principal: ${fmt(res.pv||state.pv)}
-APR: ${res.rate ? res.rate.toFixed(4) : state.rate}%
+APR: ${solve === 'RATE' ? res.rate.toFixed(4) : state.rate}%
 Term: ${years.toFixed(2)} years (${periods} periods)
 Compounding: ${compStmt}
 Payments: ${ppyStmt}
