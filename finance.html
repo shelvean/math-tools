@@ -693,6 +693,13 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
           <div class="math">\[APY_{\text{cont}} = e^{r} - 1\]</div>
         </div>
 
+        <div class="formula-card">
+          <h3>Solving for the Interest Rate</h3>
+          <p>When the rate is the unknown there is no closed-form formula: the rate appears both in \((1+r)^N\) and in the annuity factor. The calculator finds the periodic rate \(r\) numerically (by bisection, since the balance grows steadily with \(r\)) so that, for savings,</p>
+          <div class="math">\[PV(1+r)^N + PMT \times \dfrac{(1+r)^N-1}{r} = FV,\]</div>
+          <p>then converts \(r\) to the APR for the chosen compounding. With no regular deposits it reduces to \(r = (FV/PV)^{1/N} - 1\).</p>
+        </div>
+
         <div class="formula-card continuous">
           <h3>Continuous Compounding</h3>
           <p>The theoretical limit as compounding frequency approaches infinity. Uses Euler's constant \(e \approx 2.71828\), representing maximum possible growth.</p>
@@ -979,7 +986,7 @@ function updateUI() {
     $('#amort-title').textContent = 'Amortization Schedule';
     $('#amort-title-sr').textContent = 'Amortization Schedule';
   } else {
-    solveEl.innerHTML = '<option value="FV">Future Value (FV)</option><option value="PV">Initial Deposit (PV)</option><option value="PMT">Regular Deposit</option><option value="N">Periods (N)</option><option value="T">Time in Years (t)</option>';
+    solveEl.innerHTML = '<option value="FV">Future Value (FV)</option><option value="PV">Initial Deposit (PV)</option><option value="PMT">Regular Deposit</option><option value="RATE">Interest Rate</option><option value="N">Periods (N)</option><option value="T">Time in Years (t)</option>';
     $('#pv-lbl').textContent = 'Initial Deposit';
     $('#pmt-lbl').textContent = 'Regular Deposit';
     $('#amort-title').textContent = 'Accumulation Schedule';
@@ -990,7 +997,7 @@ function updateUI() {
 
   $('#pv-grp').classList.toggle('hidden', state.solve === 'PV');
   const timeSolve = state.solve === 'N' || state.solve === 'T';
-  $('#fv-grp').classList.toggle('hidden', !(mode === 'savings' && (state.solve === 'PV' || state.solve === 'PMT' || timeSolve)));
+  $('#fv-grp').classList.toggle('hidden', !(mode === 'savings' && (state.solve === 'PV' || state.solve === 'PMT' || state.solve === 'RATE' || timeSolve)));
   $('#rate-grp').classList.toggle('hidden', state.solve === 'RATE');
   $('#term-grp').classList.toggle('hidden', timeSolve);
   $('#pmt-grp').classList.toggle('hidden', !(state.solve === 'PV' || state.solve === 'RATE' || timeSolve || (mode === 'loan' && state.solve === 'FV') || (mode === 'savings' && state.solve !== 'PMT')));
@@ -1055,6 +1062,34 @@ function solveLoanRate(pv, pmt, N, isBegin) {
   for (let k = 0; k < 200 && hi - lo > 1e-15 * Math.max(1, hi); k++) {
     const mid = (lo + hi) / 2;
     if (loanPayment(pv, mid, N, isBegin) < pmt) lo = mid; else hi = mid;
+  }
+  return { g: (lo + hi) / 2 };
+}
+
+/* Balance after N deposit periods at periodic rate g: PV(1+g)^N + PMT'((1+g)^N - 1)/g,
+   PMT' = PMT(1+g) for deposits at the beginning of the period (stable for tiny g). */
+function savingsFV(pv, pmt, g, N, isBegin) {
+  if (Math.abs(g) < 1e-14) return pv + pmt * N;
+  const grow = Math.exp(N * Math.log1p(g)), ann = Math.expm1(N * Math.log1p(g)) / g;
+  return pv * grow + pmt * (isBegin ? 1 + g : 1) * ann;
+}
+
+/* Solve for the periodic rate g with savingsFV(pv, pmt, g, N) = fv. The balance increases
+   strictly with g, so bracket the root and bisect. Returns { g } or { err }. */
+function solveSavingsRate(pv, fv, pmt, N, isBegin) {
+  if (pv < 0 || pmt < 0) return { err: 'Enter deposits of zero or more.' };
+  if (pv === 0 && pmt === 0) return { err: 'Enter an initial deposit or a regular deposit.' };
+  if (!(N > 0)) return { err: 'Enter a positive term.' };
+  if (!(fv > 0)) return { err: 'Enter a positive target future value.' };
+  const total = pv + pmt * N;
+  if (Math.abs(fv - total) <= 1e-9 * fv) return { g: 0 };
+  if (fv < total) return { err: `Your deposits already total ${fmt(total)}, more than the ${fmt(fv)} target, so no positive interest rate fits.` };
+  let lo = 0, hi = 1;
+  while (savingsFV(pv, pmt, hi, N, isBegin) < fv && hi < 1e6) hi *= 2;
+  if (savingsFV(pv, pmt, hi, N, isBegin) < fv) return { err: 'No interest rate fits these inputs.' };
+  for (let k = 0; k < 200 && hi - lo > 1e-15 * Math.max(1, hi); k++) {
+    const mid = (lo + hi) / 2;
+    if (savingsFV(pv, pmt, mid, N, isBegin) < fv) lo = mid; else hi = mid;
   }
   return { g: (lo + hi) / 2 };
 }
@@ -1206,12 +1241,19 @@ function calc() {
       res.pv = pv; res.fv = fv; res.pmt = pmt;
       res.totalDep = pv + pmt * res.n_calc;
       res.totalInt = sol.err ? 0 : fv - res.totalDep;
+    } else if (solve === 'RATE') {
+      const sol = solveSavingsRate(pv, fv, pmt, N, isBegin);
+      res.err = sol.err;
+      res.g = sol.err ? 0 : sol.g;
+      res.rate = sol.err ? 0 : aprFromPeriodic(res.g, ppy, comp, cont) * 100;
+      res.pv = pv; res.fv = fv; res.pmt = pmt;
+      res.totalDep = pv + pmt * N; res.totalInt = sol.err ? 0 : fv - res.totalDep;
     }
-    // Schedule
+    // Schedule (grown at the solved rate when solving for the rate)
     let bal = res.pv || pv;
-    const pr = er;
+    const pr = solve === 'RATE' ? res.g : er;
     const pmtV = res.pmt || pmt;
-    const schedN = (solve === 'N' || solve === 'T') ? Math.min(res.n_calc, 360) : Math.min(N, 360);
+    const schedN = res.err ? 0 : (solve === 'N' || solve === 'T') ? Math.min(res.n_calc, 360) : Math.min(N, 360);
     
     if (isBegin) {
       // Begin: deposit at start of each period
@@ -1278,6 +1320,11 @@ function render() {
     if (solve === 'FV') { lbl = 'Future Value'; val = fmt(res.fv); }
     else if (solve === 'PV') { lbl = 'Initial Deposit'; val = fmt(res.pv); }
     else if (solve === 'PMT') { lbl = `${pmtFreq} Deposit`; val = fmt(res.pmt); }
+    else if (solve === 'RATE') {
+      lbl = 'Interest Rate (APR)';
+      if (res.err) { val = '-'; extra = res.err; }
+      else { val = res.rate.toFixed(4)+'%'; extra = `(${(res.g*100).toFixed(4)}% per deposit period)`; }
+    }
     else if (solve === 'T') {
       lbl = 'Time Required';
       if (res.err) { val = '-'; extra = res.err; }
@@ -1312,7 +1359,7 @@ function render() {
   const timingText = timing === 'begin' ? 'Beginning' : 'End';
   const compText = cont ? 'Continuous' : compNames[comp] || comp+'×/yr';
   $('#comp-info').innerHTML = `Compounding: ${compText} · ${mode === 'loan' ? 'Payments' : 'Deposits'}: ${pmtFreq} · ${timingText} of period`;
-  const aprShown = (mode === 'loan' && solve === 'RATE' && !res.err) ? res.rate : rate;
+  const aprShown = (solve === 'RATE' && !res.err) ? res.rate : rate;
   const eff = cont ? (Math.exp(aprShown/100)-1)*100 : (Math.pow(1+aprShown/100/comp,comp)-1)*100;
   $('#eff-rate').textContent = eff.toFixed(4)+'%';
 
@@ -1347,7 +1394,7 @@ You will pay ${fmt(res.pmt||state.pmt)} at the ${timing === 'begin' ? 'beginning
     stmt = `SAVINGS ANALYSIS
 
 Initial Deposit: ${fmt(Math.abs(res.pv||state.pv))}
-Annual Rate: ${state.rate}%
+Annual Rate: ${solve === 'RATE' ? res.rate.toFixed(4) : state.rate}%
 Annual Percentage Yield (APY): ${eff.toFixed(4)}%
 Term: ${years.toFixed(2)} years (${periods} periods)
 Regular Deposit: ${fmt(Math.abs(res.pmt||state.pmt))}
