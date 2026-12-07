@@ -473,7 +473,7 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
   <details class="blurb-howto" id="stickerPanel" style="margin-bottom:.875rem;">
     <summary>🏷 Print seat stickers with student names (optional)</summary>
     <div style="margin:.5rem 0 .1rem;">
-      <p style="margin:.2rem 0 .5rem;">Paste or upload your roster, <strong>one student per line, in the same order used for the Roster (TXT) download above</strong>. Each label uses the same compact, three-line layout: <strong>first initial, middle initial, first 8 letters of the last name</strong>; detected course (for example <strong>MATH 140-510</strong>); and a small seat ID. For example: <strong>T. J. Doe / MATH 140-510 / SEAT G121</strong>. Course codes are detected from the roster even when they appear beside a name. Fill in <strong>Instructor</strong> below to squeeze your name onto that same course line, e.g. <strong>MATH 140-523 (Jones)</strong>. A 4th column can instead carry that one student's own seat ID or instructor - add a <strong>seat ID</strong> (e.g. <strong>Cooper, Evan, MATH 151-501, D12</strong>) to pin them to a literal seat, bypassing Allocate Seats; or, when sharing one room/roster across several instructors, add that <strong>student's own instructor last name</strong> instead (e.g. <strong>Doe, Jane, MATH 140-510, Jones</strong> alongside <strong>Smith, Sam, MATH 140-523, Peters</strong> in the same paste) so each sticker shows the right instructor even though the Instructor field below can only hold one name. An instructor only needs to be typed <strong>once per section</strong> - every other line sharing that same section automatically picks it up too, pinned seats included, so you don't have to repeat it on every line. The Instructor field below is used only as a fallback, for any section with no instructor anywhere in the roster. Leave the 4th column off entirely to ignore both. All three lines fit within the actual printed label outline. Choose <strong>Print order</strong> below: <strong>Classroom Map</strong> prints by seat ID (A1, A2, …, then B1, B2, …) so graded tests can be filed and handed back by seat, or <strong>Alphabetical Order</strong> prints by last name instead - either way this is independent of roster order. Print at <strong>100% / Actual Size</strong> without scaling or fitting to page.</p>
+      <p style="margin:.2rem 0 .5rem;">Paste or upload your roster, <strong>one student per line, in the same order used for the Roster (TXT) download above</strong>. Each label uses the same compact, three-line layout: the student's <strong>whole name</strong> (full first name, middle initial and the complete last name, hyphens and spaces included); detected course (for example <strong>MATH 140-510</strong>); and a small seat ID. For example: <strong>Tom J. Doe / MATH 140-510 / SEAT G121</strong>. A long name is set in smaller and then narrower (condensed) type so it still fits in full, e.g. <strong>Alexandria J. Montgomery-Fitzgerald</strong>; only a name too long for even the smallest type on the chosen label is shortened (middle initial dropped, then the first name reduced to its initial), and the message after printing lists any such names - a larger label sheet fits them whole. Course codes are detected from the roster even when they appear beside a name. Fill in <strong>Instructor</strong> below to squeeze your name onto that same course line, e.g. <strong>MATH 140-523 (Jones)</strong>. A 4th column can instead carry that one student's own seat ID or instructor - add a <strong>seat ID</strong> (e.g. <strong>Cooper, Evan, MATH 151-501, D12</strong>) to pin them to a literal seat, bypassing Allocate Seats; or, when sharing one room/roster across several instructors, add that <strong>student's own instructor last name</strong> instead (e.g. <strong>Doe, Jane, MATH 140-510, Jones</strong> alongside <strong>Smith, Sam, MATH 140-523, Peters</strong> in the same paste) so each sticker shows the right instructor even though the Instructor field below can only hold one name. An instructor only needs to be typed <strong>once per section</strong> - every other line sharing that same section automatically picks it up too, pinned seats included, so you don't have to repeat it on every line. The Instructor field below is used only as a fallback, for any section with no instructor anywhere in the roster. Leave the 4th column off entirely to ignore both. All three lines fit within the actual printed label outline. Choose <strong>Print order</strong> below: <strong>Classroom Map</strong> prints by seat ID (A1, A2, …, then B1, B2, …) so graded tests can be filed and handed back by seat, or <strong>Alphabetical Order</strong> prints by last name instead - either way this is independent of roster order. Print at <strong>100% / Actual Size</strong> without scaling or fitting to page.</p>
       <p style="margin:.2rem 0 .6rem;color:var(--muted);font-size:.85rem;">Names are processed entirely in your browser to build the PDF - nothing is uploaded or saved anywhere.</p>
       <div class="cf" style="margin-bottom:.5rem;">
         <label for="namesInput">Student names (one per line: "Last, First Middle, MATH-140-510" or "First Middle Last MATH-140-510"; optionally add a 4th column with that student's seat ID if pre-assigned, or their own instructor's last name if sharing the roster across several instructors)</label>
@@ -1776,20 +1776,30 @@ function proportionalZoneSizes(sizes,totalCapacity){
    whole instead of reduced to an initial (e.g. to tell apart twins who
    share a first initial) - any middle name still abbreviates. */
 function formatStickerName(first,last,fullFirst){
-  /* Stray punctuation from the roster (a nickname's unmatched quote, CSV
-     artifacts, etc.) - the surname is already restricted to letters below;
-     given names keep internal apostrophes/hyphens (O'Brien, Mary-Jane) but
-     drop everything else, same as a quoted nickname would on any other
-     printed roster. A token that's pure junk (e.g. a lone stray quote)
-     disappears instead of printing as a bare initial. */
-  var given=String(first||'').trim().split(/\s+/).map(function(n){
-    return n.replace(/[^\p{L}'-]/gu,'');
-  }).filter(Boolean);
-  var surname=String(last||'').replace(/[^\p{L}]/gu,'').slice(0,8);
-  var parts=given.slice(0,2).map(function(n,i){
-    return (fullFirst&&i===0)?(n.charAt(0).toUpperCase()+n.slice(1)):(n.charAt(0).toUpperCase()+'.');
-  });
-  return parts.concat(surname?[surname]:[]).join(' ') || surname;
+  return stickerNameVariants(first,last,fullFirst)[0].text;
+}
+/* The whole name - full surname, full first name (or its initial when "Print full first name" is
+   off), middle names as initials - followed by progressively shorter fallbacks that are used only if
+   the whole name cannot fit even in small, condensed type: drop the middle initials, then shorten
+   the first name to its initial. The surname is never shortened. Stray punctuation from the roster
+   (a nickname's unmatched quote, CSV artifacts) is dropped; names keep their letters, internal
+   apostrophes, hyphens and spaces (O'Brien, García-López, Van der Berg, Mary-Jane). */
+function stickerNameVariants(first,last,fullFirst){
+  function clean(t){ return t.replace(/[\u2018\u2019\u02BC]/g,"'").replace(/[^\p{L}\p{M}'-]/gu,'').replace(/^['-]+|['-]+$/g,''); }
+  function cap(t){ return t.charAt(0).toUpperCase()+t.slice(1); }
+  var given=String(first||'').trim().split(/\s+/).map(clean).filter(Boolean);
+  var surname=String(last||'').trim().split(/\s+/).map(clean).filter(Boolean).join(' ');
+  var firstFull=given.length?cap(given[0]):'',firstInit=given.length?given[0].charAt(0).toUpperCase()+'.':'';
+  var middle=given.slice(1).map(function(n){ return n.charAt(0).toUpperCase()+'.'; });
+  function join(parts){ return parts.filter(Boolean).join(' '); }
+  var out=[],seen=Object.create(null);
+  function add(text,step){ if(text&&!seen[text]){ seen[text]=true; out.push({text:text,step:step}); } }
+  var lead=fullFirst?firstFull:firstInit;
+  add(join([lead].concat(middle,[surname])),'whole');
+  add(join([lead,surname]),'middle');
+  add(join([firstInit,surname]),'initial');
+  if(!out.length)add(surname||firstFull||' ','whole');
+  return out;
 }
 
 /* Centre each line in the wide middle of the tab.  Line widths are measured
@@ -1851,26 +1861,47 @@ function arrangeStickerLines(pdf,cfg,poly,first,last,section,seat,instructor,ful
     {kind:'name',text:name,centre:.39},
     {kind:'seat',text:'SEAT '+seat,centre:.65}
   ];
-  return layouts.map(function(item){
+  /* Fit one line inside the die-cut. Stage 1 keeps the type close to its design size (down to 75%)
+     and allows only a slight horizontal condense (to 85%, barely visible); stage 2 goes down to
+     6 pt and condenses to 70%. Condensing narrows the letters like a "condensed" cut of the
+     typeface while keeping their height, so long names stay readable. */
+  function fit(item,text,font,base){
     var centre=cfg.labelH*item.centre;
-    var font=item.kind==='section'?'normal':'bold';
-    var size=fontSizes[item.kind];
-    var box=null,fits=false;
     pdf.setFont('helvetica',font);
-    while(size>=6.0){
-      /* Use an entire character's potential ink band in the die-cut check. */
-      var top=centre-size*.72,bottom=centre+size*.72;
-      box=lineSafeBox(cfg,poly,top,bottom);
-      pdf.setFontSize(size);
-      if(top>=2.0 && bottom<=cfg.labelH-2.0 &&
-         pdf.getTextWidth(item.text)<=box.right-box.left-.8){fits=true;break;}
-      size-=.08;
+    var stages=[{min:Math.max(6.0,base*.75),scale:.85},{min:6.0,scale:.70}];
+    for(var st=0;st<stages.length;st++){
+      for(var size=base;size>=stages[st].min-1e-9;size-=.08){
+        var top=centre-size*.72,bottom=centre+size*.72;
+        if(top<2.0||bottom>cfg.labelH-2.0)continue;
+        var box=lineSafeBox(cfg,poly,top,bottom),avail=box.right-box.left-.8;
+        pdf.setFontSize(size);
+        var w=pdf.getTextWidth(text);
+        if(w<=avail) return {size:size,scale:1,w:w,box:box,centre:centre};
+        if(w*stages[st].scale<=avail) return {size:size,scale:Math.max(stages[st].scale,avail/w),w:w,box:box,centre:centre};
+      }
     }
-    if(!fits)throw new Error('The chosen label is too small for '+item.kind+
-        ' "'+item.text+'". Choose a larger sheet or shorten the course.');
-    return {text:item.text,size:size,x:(box.left+box.right)/2,
-      y:centre+size*.32,top:centre-size*.72,bottom:centre+size*.72,
-      kind:item.kind,font:font,color:colors[item.kind]};
+    return null;
+  }
+  return layouts.map(function(item){
+    var font=item.kind==='section'?'normal':'bold';
+    var cands=item.kind==='name'?stickerNameVariants(first,last,fullFirst):[{text:item.text,step:'whole'}];
+    var f=null,text=null,step=null;
+    for(var c=0;c<cands.length&&!f;c++){ f=fit(item,cands[c].text,font,fontSizes[item.kind]); text=cands[c].text; step=cands[c].step; }
+    /* Last resort, names only: a surname too long for the label even in the smallest condensed type
+       (e.g. a 35-letter name on a 1.31" divider tab) is cut at the longest prefix that fits and
+       marked with an ellipsis, so one impossible name never blocks the rest of the batch. */
+    if(!f&&item.kind==='name'){
+      var shortest=cands[cands.length-1].text;
+      for(var k=shortest.length-1;k>=2&&!f;k--){
+        var t=shortest.slice(0,k).replace(/[\s'-]+$/,'')+'\u2026';
+        f=fit(item,t,font,fontSizes[item.kind]); text=t; step='truncated';
+      }
+    }
+    if(!f)throw new Error('The chosen label is too small for '+item.kind+
+        ' "'+cands[0].text+'". Choose a larger sheet or shorten the course.');
+    return {text:text,size:f.size,scale:f.scale,width:f.w*f.scale,x:(f.box.left+f.box.right)/2,
+      y:f.centre+f.size*.32,top:f.centre-f.size*.72,bottom:f.centre+f.size*.72,
+      kind:item.kind,font:font,color:colors[item.kind],step:step};
   });
 }
 
@@ -2230,7 +2261,7 @@ document.getElementById('stkBtn').addEventListener('click',function(){
     var defaultInstructor=document.getElementById('instructorName').value;
     var fullFirst=document.getElementById('fullFirstName').checked;
     var pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'pt',format:cfg.pageFmt});
-    var perPage=cfg.cols*cfg.rows;
+    var perPage=cfg.cols*cfg.rows,condensed=0,shortened=[];
     var shapePoly=cfg.shape?TAB_SHAPES[cfg.shape]:null;
     for(var i=0;i<order.length;i++){
       var posOnPage=i%perPage;
@@ -2251,12 +2282,20 @@ document.getElementById('stkBtn').addEventListener('click',function(){
         pdf.setFont('helvetica',line.font);
         pdf.setFontSize(line.size);
         pdf.setTextColor.apply(pdf,line.color);
-        pdf.text(line.text,x+line.x,y+line.y,{align:'center'});
+        if(line.scale<1) pdf.text(line.text,x+line.x-line.width/2,y+line.y,{horizontalScale:line.scale});
+        else pdf.text(line.text,x+line.x,y+line.y,{align:'center'});
+        if(line.kind==='name'){
+          if(line.step!=='whole') shortened.push(line.text);
+          else if(line.scale<1) condensed++;
+        }
       });
     }
     var stkFile=stampedName('seat_stickers','pdf');
     pdf.save(stkFile);
-    showStkStatus('Generated '+names.length+' sticker'+(names.length!==1?'s':'')+' - '+cfg.name+'. Saved as '+stkFile+'.','ok');
+    var fitNote='';
+    if(condensed) fitNote+=' '+condensed+' long name'+(condensed!==1?'s were':' was')+' set in narrower (condensed) type to fit in full.';
+    if(shortened.length) fitNote+=' '+shortened.length+' name'+(shortened.length!==1?'s':'')+' could not fit in full on this label size and '+(shortened.length!==1?'were':'was')+' shortened ('+shortened.slice(0,3).join('; ')+(shortened.length>3?'; …':'')+'); a larger sheet fits whole names.';
+    showStkStatus('Generated '+names.length+' sticker'+(names.length!==1?'s':'')+' - '+cfg.name+'. Saved as '+stkFile+'.'+fitNote,'ok');
   }catch(e){
     showStkStatus('Sticker error: '+e.message,'err');
   }finally{
