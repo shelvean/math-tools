@@ -125,6 +125,18 @@
       });
       return frame(b, W, H, "xMaxYMax meet");
     },
+    /* curved rows of seats facing the front of a lecture hall */
+    seats: function () {
+      var b = "", cx = 100, cy = -150;
+      for (var row = 0; row < 7; row++) {
+        var r = 175 + row * 15, n = 11 + row;
+        for (var i = 0; i < n; i++) {
+          var t = (i - (n - 1) / 2) * (0.62 / n) * 2, x = cx + r * Math.sin(t), y = cy + r * Math.cos(t);
+          b += '<rect x="' + r1(x - 4.2) + '" y="' + r1(y - 3.6) + '" width="8.4" height="7.2" rx="1.6" transform="rotate(' + r1(-t * 180 / Math.PI) + " " + r1(x) + " " + r1(y) + ')"/>';
+        }
+      }
+      return frame(b, W, H, "xMaxYMax meet");
+    },
     /* damped oscillations: under-, critically and over-damped */
     damped: function () {
       var b = "";
