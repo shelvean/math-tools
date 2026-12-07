@@ -21,6 +21,7 @@ redistribution.
 | math.js | 12.4.2 | `vendor/mathjs@12.4.2/math.js` | `registry.npmjs.org/mathjs/-/mathjs-12.4.2.tgz` | Apache-2.0 | 2026-06-09 |
 | math.js | 14.6.0 | `vendor/mathjs@14.6.0/math.js` | `registry.npmjs.org/mathjs/-/mathjs-14.6.0.tgz` | Apache-2.0 | 2026-06-09 |
 | Google Fonts (woff2) | n/a | `vendor/fonts/` | `fonts.googleapis.com` CSS → `fonts.gstatic.com` woff2 (latin + latin-ext) | OFL-1.1 | 2026-06-09 |
+| Fraunces, Nunito Sans (variable woff2, latin) | 5.3.1 | `vendor/fonts/site/` (used by `site.css`) | `registry.npmjs.org/@fontsource-variable/fraunces/-/fraunces-5.3.1.tgz`, `registry.npmjs.org/@fontsource-variable/nunito-sans/-/nunito-sans-5.3.1.tgz` | OFL-1.1 | 2026-12-07 |
 | decimal.js | 10.4.3 | `vendor/decimal.js@10.4.3/decimal.js` | `registry.npmjs.org/decimal.js/-/decimal.js-10.4.3.tgz` | MIT | 2026-06-09 |
 | Tailwind CSS (prebuilt) | 2.2.19 | `vendor/tailwindcss@2.2.19/tailwind.min.css` | `registry.npmjs.org/tailwindcss/-/tailwindcss-2.2.19.tgz` | MIT | 2026-06-09 |
 | Tailwind CSS (built) | 3.4.17 | `vendor/tailwindcss@3.4.17/tailwind.build.css` | built locally from the 6 JIT pages via `tailwindcss` CLI | MIT | 2026-06-09 |
