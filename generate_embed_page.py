@@ -168,7 +168,7 @@ BODY_TOP = r"""<body>
 <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
 <!-- site-nav:start -->
-<div class="sitebar"><div class="sitebar-in"><a class="sitebar-mark" href="index.html">Shelvean Kapita</a><nav class="sitebar-nav" aria-label="Site"><a href="index.html">Home</a><a href="catalog.html" class="here">Tools</a><a href="teaching.html">Teaching</a><a href="about.html">About</a><a href="cv.html">CV</a></nav></div></div>
+<div class="sitebar"><div class="sitebar-in"><a class="sitebar-mark" href="index.html">Shelvean Kapita</a><nav class="sitebar-nav" aria-label="Site"><a href="index.html">Home</a><a href="catalog.html" class="here">Tools</a><a href="teaching.html">Teaching</a><a href="seatallocator.html" class="badge">Seat Stickers</a><a href="about.html">About</a><a href="cv.html">CV</a></nav></div></div>
 <!-- site-nav:end -->
 
 <a href="catalog.html" class="back-link" aria-label="Back to the catalog">&larr; Back to the Catalog</a>

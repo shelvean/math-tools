@@ -10,7 +10,8 @@ import glob, os, re
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LINKS = [("index.html", "Home"), ("catalog.html", "Tools"), ("teaching.html", "Teaching"),
-         ("about.html", "About"), ("cv.html", "CV")]
+         ("seatallocator.html", "Seat Stickers"), ("about.html", "About"), ("cv.html", "CV")]
+BADGE = "seatallocator.html"   # shown as a filled pill: many faculty come straight for it
 # Pages that are not tools, so "Tools" is not marked as the current section.
 NOT_TOOLS = re.compile(r"^(preprint-.*|statesdata)\.html$")
 
@@ -22,8 +23,10 @@ CSS_LINK = re.compile(r'[ \t]*<link rel="stylesheet" href="(?:\.\./)?nav\.css">\
 
 
 def bar(prefix, here):
-    links = "".join('<a href="%s%s"%s>%s</a>' % (prefix, href, ' class="here"' if href == here else "", text)
-                    for href, text in LINKS)
+    def cls(href):
+        names = (["badge"] if href == BADGE else []) + (["here"] if href == here else [])
+        return ' class="%s"' % " ".join(names) if names else ""
+    links = "".join('<a href="%s%s"%s>%s</a>' % (prefix, href, cls(href), text) for href, text in LINKS)
     return ('%s\n<div class="sitebar"><div class="sitebar-in">'
             '<a class="sitebar-mark" href="%sindex.html">Shelvean Kapita</a>'
             '<nav class="sitebar-nav" aria-label="Site">%s</nav></div></div>\n%s'
@@ -36,7 +39,8 @@ def swap(path):
     src = open(path, encoding="utf-8").read()
     if 'href="%ssite.css"' % prefix in src:
         return False
-    here = None if NOT_TOOLS.match(os.path.basename(rel)) else "catalog.html"
+    name = os.path.basename(rel)
+    here = None if NOT_TOOLS.match(name) else BADGE if name == BADGE else "catalog.html"
     new_bar = bar(prefix, here)
     if MARKED.search(src):
         out = MARKED.sub(lambda m: new_bar, src, count=1)
