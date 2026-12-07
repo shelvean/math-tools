@@ -34,7 +34,7 @@ def swap(path):
     rel = os.path.relpath(path, ROOT)
     prefix = "../" * rel.count(os.sep)
     src = open(path, encoding="utf-8").read()
-    if 'href="%ssite.css"' % prefix in src:
+    if 'href="%ssite.css' % prefix in src:
         return False
     here = None if NOT_TOOLS.match(os.path.basename(rel)) else "catalog.html"
     new_bar = bar(prefix, here)
