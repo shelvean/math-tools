@@ -4,7 +4,6 @@
 import os, re
 from collections import OrderedDict
 
-from add_nav_menu import BLOCK as NAV_MENU_BLOCK
 
 BASE = '/home/user/math-tools'
 LABELS_DIR = os.path.join(BASE, 'labels')
@@ -265,26 +264,15 @@ def generate_page(label, tool_list):
       .tool-card .card-link:hover {{ transform: none; }}
     }}
   </style>
-{NAV_MENU_BLOCK}</head>
+<link rel="stylesheet" href="../nav.css">
+</head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
   <div id="liveRegion" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
-  <nav class="main-nav" aria-label="Main navigation">
-    <div class="nav-inner">
-      <ul class="nav-list" role="list">
-        <li><a href="../index.html">Home</a></li>
-        <li><a href="../about.html">About</a></li>
-        <li><a href="../teaching.html">Teaching</a></li>
-        <li><a href="../projects.html">Diff Eq</a></li>
-        <li><a href="../dynamical.html">Dynamical Systems</a></li>
-        <li><a href="../linear.html">Linear Algebra</a></li>
-        <li><a href="../optim.html">Linear Programming</a></li>
-        <li><a href="../numerical.html">Numerical Methods</a></li>
-        <li><a href="../businessmath.html">Business Math</a></li>
-      </ul>
-    </div>
-  </nav>
+<!-- site-nav:start -->
+<div class="sitebar"><div class="sitebar-in"><a class="sitebar-mark" href="../index.html">Shelvean Kapita</a><nav class="sitebar-nav" aria-label="Site"><a href="../index.html">Home</a><a href="../catalog.html" class="here">Tools</a><a href="../teaching.html">Teaching</a><a href="../about.html">About</a><a href="../cv.html">CV</a></nav></div></div>
+<!-- site-nav:end -->
 
   <main id="main-content">
     <header class="page-header">

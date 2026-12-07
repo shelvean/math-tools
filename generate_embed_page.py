@@ -159,6 +159,7 @@ h1{font-size:1.75rem;font-weight:800;text-align:center;margin:0 0 .2rem;letter-s
   text-align:center;color:var(--txt2);font-size:.875rem;}
 .footer a{color:var(--link);}
   </style>
+<link rel="stylesheet" href="nav.css">
 </head>
 """
 
@@ -166,23 +167,9 @@ BODY_TOP = r"""<body>
 <a href="#main" class="skip">Skip to main content</a>
 <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
-<nav class="nav" aria-label="Main navigation">
-  <div class="nav-in">
-    <ul class="nav-list" role="list">
-      <li><a href="index.html">Home</a></li>
-      <li><a href="about.html">About</a></li>
-      <li><a href="catalog.html">Catalog</a></li>
-      <li><a href="teaching.html">Teaching</a></li>
-      <li><a href="projects.html">Differential Equations</a></li>
-      <li><a href="dynamical.html">Dynamical Systems</a></li>
-      <li><a href="linear.html">Linear Algebra</a></li>
-      <li><a href="optim.html">Optimization</a></li>
-      <li><a href="numerical.html">Numerical Methods</a></li>
-      <li><a href="calculus.html">Calculus</a></li>
-      <li><a href="businessmath.html">Business Math</a></li>
-    </ul>
-  </div>
-</nav>
+<!-- site-nav:start -->
+<div class="sitebar"><div class="sitebar-in"><a class="sitebar-mark" href="index.html">Shelvean Kapita</a><nav class="sitebar-nav" aria-label="Site"><a href="index.html">Home</a><a href="catalog.html" class="here">Tools</a><a href="teaching.html">Teaching</a><a href="about.html">About</a><a href="cv.html">CV</a></nav></div></div>
+<!-- site-nav:end -->
 
 <a href="catalog.html" class="back-link" aria-label="Back to the catalog">&larr; Back to the Catalog</a>
 
