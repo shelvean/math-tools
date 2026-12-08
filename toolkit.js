@@ -903,12 +903,14 @@
     for (var i = 0; i < y0.length; i++) out[i] = h00 * y0[i] + h10 * h * d0[i] + h01 * y1[i] + h11 * h * d1[i];
     return out;
   };
-  /* sample an rk45 result at the times in ts (sorted) */
+  /* sample an rk45 result at the times in ts, sorted in the direction of the
+     integration (forward or backward); a run of one point gives that point */
   num.sample = function (sol, ts) {
-    var out = [], j = 0;
+    var out = [], j = 0, n = sol.t.length, dir = sol.t[n - 1] >= sol.t[0] ? 1 : -1;
     for (var q = 0; q < ts.length; q++) {
       var t = ts[q];
-      while (j < sol.t.length - 2 && sol.t[j + 1] < t) j++;
+      if (n < 2) { out.push(sol.y[0].slice()); continue; }
+      while (j < n - 2 && dir * (sol.t[j + 1] - t) < 0) j++;
       out.push(num.hermite(sol.t[j], sol.y[j], sol.dy[j], sol.t[j + 1], sol.y[j + 1], sol.dy[j + 1], t));
     }
     return out;
@@ -1514,41 +1516,41 @@
     c.restore(); this.unclip();
     return this;
   };
-  /* contour lines of the same grid (marching squares) at the given levels */
+  /* contour lines of the same grid (marching squares) at the given levels.
+     A cell's corners are a = (i, j), b = (i+1, j), e = (i+1, j+1), d = (i, j+1);
+     its code has bit 1, 2, 4, 8 set when a, b, e, d lie above the level, and
+     its edges are 0 = ab, 1 = be, 2 = de, 3 = ad. MS lists the edges a line
+     joins. In the saddles 5 and 10 two opposite corners lie above: when the
+     cell's mean is above too, the high corners join and the two low corners
+     are cut off; otherwise the two high corners are. */
+  var MS = [null, [3, 0], [0, 1], [3, 1], [1, 2], null, [0, 2], [3, 2], [2, 3], [0, 2], null, [1, 2], [1, 3], [0, 1], [0, 3]];
   Plot.prototype.contours = function (data, nx, ny, levels, o) {
     o = o || {};
     var x0 = o.x0 != null ? o.x0 : this.x.min, x1 = o.x1 != null ? o.x1 : this.x.max;
     var y0 = o.y0 != null ? o.y0 : this.y.min, y1 = o.y1 != null ? o.y1 : this.y.max;
     var hx = (x1 - x0) / (nx - 1), hy = (y1 - y0) / (ny - 1), c = this.ctx, self = this;
+    var a, b, d, e, X, Y, lev;
+    function px(k) { return k === 0 ? X + hx * (lev - a) / (b - a) : k === 1 ? X + hx : k === 2 ? X + hx * (lev - d) / (e - d) : X; }
+    function py(k) { return k === 0 ? Y : k === 1 ? Y + hy * (lev - b) / (e - b) : k === 2 ? Y + hy : Y + hy * (lev - a) / (d - a); }
+    function seg(k, m) { c.moveTo(self.X(px(k)), self.Y(py(k))); c.lineTo(self.X(px(m)), self.Y(py(m))); }
     this.clip(); c.save();
     c.lineWidth = o.width || 1; c.setLineDash(o.dash || []); c.globalAlpha = o.alpha != null ? o.alpha : 0.55;
-    (Array.isArray(levels) ? levels : [levels]).forEach(function (lev, li) {
+    (Array.isArray(levels) ? levels : [levels]).forEach(function (lv, li) {
+      lev = lv;
       c.strokeStyle = typeof o.color === "function" ? o.color(lev, li) : o.color || self.pal.ink;
       c.beginPath();
-      for (var j = 0; j < ny - 1; j++) for (var i = 0; i < nx - 1; i++) {
-        var a = data[j * nx + i], b = data[j * nx + i + 1], d = data[(j + 1) * nx + i], e = data[(j + 1) * nx + i + 1];
-        if (!(isFinite(a) && isFinite(b) && isFinite(d) && isFinite(e))) continue;
-        var code = (a > lev ? 1 : 0) | (b > lev ? 2 : 0) | (e > lev ? 4 : 0) | (d > lev ? 8 : 0);
-        if (code === 0 || code === 15) continue;
-        var X = x0 + i * hx, Y = y0 + j * hy, pts = [];
-        function ed(k) {
-          switch (k) {
-            case 0: return [X + hx * (lev - a) / (b - a), Y];
-            case 1: return [X + hx, Y + hy * (lev - b) / (e - b)];
-            case 2: return [X + hx * (lev - d) / (e - d), Y + hy];
-            default: return [X, Y + hy * (lev - a) / (d - a)];
-          }
+      for (var j = 0; j < ny - 1; j++) {
+        Y = y0 + j * hy;
+        for (var i = 0; i < nx - 1; i++) {
+          a = data[j * nx + i]; b = data[j * nx + i + 1]; d = data[(j + 1) * nx + i]; e = data[(j + 1) * nx + i + 1];
+          if (!(isFinite(a) && isFinite(b) && isFinite(d) && isFinite(e))) continue;
+          var code = (a > lev ? 1 : 0) | (b > lev ? 2 : 0) | (e > lev ? 4 : 0) | (d > lev ? 8 : 0);
+          if (code === 0 || code === 15) continue;
+          X = x0 + i * hx;
+          if (code === 5 || code === 10) {
+            if ((code === 5) === ((a + b + d + e) / 4 > lev)) { seg(0, 1); seg(2, 3); } else { seg(3, 0); seg(1, 2); }
+          } else seg(MS[code][0], MS[code][1]);
         }
-        var segs = { 1: [[3, 0]], 2: [[0, 1]], 3: [[3, 1]], 4: [[1, 2]], 5: [[3, 2], [0, 1]], 6: [[0, 2]], 7: [[3, 2]],
-          8: [[2, 3]], 9: [[0, 2]], 10: [[0, 3], [1, 2]], 11: [[1, 2]], 12: [[1, 3]], 13: [[0, 1]], 14: [[0, 3]] }[code];
-        if (code === 5 || code === 10) {
-          var mid = (a + b + d + e) / 4;
-          if ((mid > lev) !== (code === 5)) segs = code === 5 ? [[3, 0], [1, 2]] : [[0, 1], [2, 3]];
-        }
-        segs.forEach(function (sg) {
-          var p = ed(sg[0]), q = ed(sg[1]);
-          c.moveTo(self.X(p[0]), self.Y(p[1])); c.lineTo(self.X(q[0]), self.Y(q[1]));
-        });
       }
       c.stroke();
     });
