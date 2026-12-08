@@ -521,11 +521,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     }
     return E;
   }
+  function ivFresh() { return !!(ivRef && iv && ivRef.key === iv.key && ivRef.eps === st.eps); }
   function refreshIvp() {
-    var e = st.eps;
-    if (ivRef && ivRef.key === iv.key && ivRef.eps === e) return;
+    var e = st.eps, t0 = Date.now();
+    if (ivFresh()) return;
     var r = solveAt(e);
     ivRef = { key: iv.key, eps: e, y: r.y, ok: r.ok, tFail: r.tFail, E: r.ok ? errorsOf(e, r.y) : [NaN, NaN, NaN] };
+    iv.refMs = Date.now() - t0;
   }
   function sweepIvp() {
     var key = problemKey, eps = sweepEps(EMAX), res = { key: key, mode: "ivp", eps: eps, E: [[], [], []] };
@@ -610,11 +612,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (guess === undefined) guess = ln + e * eg.sh.L1 + e * e * eg.sh.L2;
     return shoot(p, s, eg.n, guess, 0.98 * ln * pa / sb, 1.02 * ln * pb / sa, eg.brk, rtol);
   }
+  function egFresh() { return !!(egAt && eg && egAt.key === eg.key && egAt.eps === st.eps); }
   function refreshEig() {
-    var e = st.eps;
-    if (egAt && egAt.key === eg.key && egAt.eps === e) return;
+    var e = st.eps, t0 = Date.now();
+    if (egFresh()) return;
     var lam = lamAt(e, 1e-13).lam, d = lam - eg.ln, L1 = eg.sh.L1, L2 = eg.sh.L2;
     egAt = { key: eg.key, eps: e, lam: lam, E: [Math.abs(d - e * L1), Math.abs(d - e * L1 - e * e * L2)] };
+    eg.refMs = Date.now() - t0;
   }
   function sweepEig() {
     var key = problemKey, g = eg, eps = sweepEps(g.top), h = g.h, res = { key: key, mode: "eig", eps: eps, lam: [], at: {}, E: [[], []] };
@@ -706,15 +710,24 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   /* ===================================================================
      The flow
      =================================================================== */
+  /* When one solve at the current eps takes longer than a frame should, the
+     slider redraws the partial sums at once and the full problem follows
+     when the slider rests; until then the old solution is drawn faded. */
+  var SLOW = 25;
+  var refLater = K.debounce(function () {
+    if (st.mode === "ivp" ? !(iv && iv.ok && iv.key === problemKey) : !(eg && eg.ok && eg.key === problemKey)) return;
+    if (st.mode === "ivp") refreshIvp(); else refreshEig();
+    flags(); renderAll();
+  }, 90);
   function compute() {
     if (st.mode === "ivp") {
       if (!iv || iv.key !== problemKey) { ivRef = null; buildIvp(); }
-      if (iv.ok) refreshIvp();
+      if (iv.ok) { if (ivRef && !ivFresh() && iv.refMs > SLOW) refLater(); else refreshIvp(); }
     } else {
       if (!eg || eg.key !== problemKey) { egAt = null; buildEig(); }
       if (eg.ok) {
         if (st.eps > eg.top) { st.eps = eg.top; rEps.value = st.eps; }
-        refreshEig();
+        if (egAt && !egFresh() && eg.refMs > SLOW) refLater(); else refreshEig();
       }
     }
     flags();
@@ -841,16 +854,17 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   function showStats() {
     var L, V, i;
     if (st.mode === "ivp") {
-      var ok = iv && iv.ok, E = ok && ivRef && ivRef.ok ? ivRef.E : null;
+      var ok = iv && iv.ok, wait = ok && !ivFresh(), E = ok && !wait && ivRef && ivRef.ok ? ivRef.E : null;
       L = ["ε", "Largest |y₁|", "Largest |y₂|", "Error, one term", "Error, two terms", "Error, three terms"];
       var big = function (k, v) { return !ok ? "—" : iv.vanish[k] && v > 0 ? "≈ 0" : K.fmt(v, 4); };
-      V = [fe(st.eps), big(1, iv.s1), big(2, iv.s2), E ? K.fmt(E[0], 3) : "—", E ? K.fmt(E[1], 3) : "—", E ? K.fmt(E[2], 3) : "—"];
+      var err = function (k) { return E ? K.fmt(E[k], 3) : wait ? "…" : "—"; };
+      V = [fe(st.eps), big(1, iv.s1), big(2, iv.s2), err(0), err(1), err(2)];
     } else {
-      var g = eg && eg.ok ? eg : null, a = g && egAt ? egAt : null;
+      var g = eg && eg.ok ? eg : null, a = g && egFresh() ? egAt : null, wt = g && !a ? "…" : "—";
       L = ["ε", "Λ₁", "Λ₂", "λ" + sub(st.n) + "(ε)", "Error, tangent", "Error, parabola"];
       /* values below the accuracy of the moments are roundoff */
       var lam = function (v) { return !g ? "—" : v !== 0 && Math.abs(v) < 1e-12 * g.ln ? "≈ 0" : K.fmt(v, 6); };
-      V = [fe(st.eps), lam(g && g.sh.L1), lam(g && g.sh.L2), a ? K.fmt(a.lam, 9) : "—", a ? K.fmt(a.E[0], 3) : "—", a ? K.fmt(a.E[1], 3) : "—"];
+      V = [fe(st.eps), lam(g && g.sh.L1), lam(g && g.sh.L2), a ? K.fmt(a.lam, 9) : wt, a ? K.fmt(a.E[0], 3) : wt, a ? K.fmt(a.E[1], 3) : wt];
     }
     for (i = 0; i < 6; i++) { K.$("#sl-" + (i + 1)).textContent = L[i]; K.$("#sv-" + (i + 1)).textContent = V[i]; }
   }
@@ -899,7 +913,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         r = linRange([iv.y0, yr, s1, s2], { from: 2, lo: base[0] - 0.4 * span, hi: base[1] + 0.4 * span });
         P.setX(0, iv.T).setY(r[0], r[1]);
         P.begin(); P.grid(); P.axes();
-        if (yr) P.line(ts, yr, band(pal));
+        if (yr) { var bd = band(pal); if (!ivFresh()) bd.alpha *= 0.45; P.line(ts, yr, bd); }
         P.line(ts, iv.y0, { color: pal.faint, width: 1.3, dash: [5, 4] });
         P.line(ts, s1, { color: s[1], width: 1.8 });
         P.line(ts, s2, { color: s[2], width: 1.8 });
@@ -963,7 +977,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var ready = !sweepPending(), lines = ivp ? 3 : 2, k, q;
     var okProblem = ivp ? iv && iv.ok && iv.usesEps : eg && eg.ok && !eg.zero;
     var top = ivp ? EMAX : eg && eg.ok ? eg.top : EMAX;
-    var cur = !okProblem ? null : ivp ? (ivRef && ivRef.ok ? ivRef.E : null) : (egAt ? egAt.E : null);
+    var cur = !okProblem ? null : ivp ? (ivFresh() && ivRef.ok ? ivRef.E : null) : (egFresh() ? egAt.E : null);
     var masked = [], lists = [];
     if (ready && okProblem) {
       for (k = 0; k < lines; k++) {
