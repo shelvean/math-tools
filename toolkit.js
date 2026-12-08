@@ -1681,10 +1681,18 @@
     var field = input.closest(".k-field"), out = field && field.querySelector("output");
     var fmt = o.fmt || function (v) { return String(v); };
     var vmin = +input.min, vmax = +input.max;
+    /* The browser snaps a range input's value to its step grid, which is whole
+       steps from min unless a step is given (min 0.05 turns value 0.4 into
+       0.05). So start from the value as written. A slider with no step of its
+       own and a fractional min, max or value takes any value; one written in
+       whole numbers keeps whole steps. */
+    var attr = input.getAttribute("value"), v0 = attr !== null && attr !== "" && isFinite(+attr) ? +attr : +input.value;
     if (o.log) {
-      var v0 = +input.value;
       input.min = 0; input.max = 1000; input.step = 1;
       input.value = Math.round(1000 * Math.log(v0 / vmin) / Math.log(vmax / vmin));
+    } else {
+      if (!input.hasAttribute("step") && [vmin, vmax, v0].some(function (v) { return v !== Math.round(v); })) input.step = "any";
+      input.value = v0;
     }
     function val() { return o.log ? vmin * Math.pow(vmax / vmin, input.value / 1000) : +input.value; }
     function pos(v) { return o.log ? 100 * Math.log(v / vmin) / Math.log(vmax / vmin) : 100 * (v - vmin) / (vmax - vmin); }
