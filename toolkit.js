@@ -619,18 +619,26 @@
   num.gauss = function (n) {
     if (gaussCache[n]) return gaussCache[n];
     var x = new Float64Array(n), w = new Float64Array(n);
+    /* P_n(z) and P_n'(z) by the three-term recurrence */
+    var p1, pp;
+    function legendre(z) {
+      var q1 = 1, q2 = 0;
+      for (var j = 1; j <= n; j++) { var q3 = q2; q2 = q1; q1 = ((2 * j - 1) * z * q2 - (j - 1) * q3) / j; }
+      p1 = q1; pp = n * (z * q1 - q2) / (z * z - 1);
+    }
     for (var i = 0; i < Math.ceil(n / 2); i++) {
-      var z = Math.cos(PI * (i + 0.75) / (n + 0.5)), pp = 0;
+      var z = Math.cos(PI * (i + 0.75) / (n + 0.5));
       for (var it = 0; it < 100; it++) {
-        var p1 = 1, p2 = 0;
-        for (var j = 1; j <= n; j++) { var p3 = p2; p2 = p1; p1 = ((2 * j - 1) * z * p2 - (j - 1) * p3) / j; }
-        pp = n * (z * p1 - p2) / (z * z - 1);
+        legendre(z);
         var z1 = z; z = z1 - p1 / pp;
         if (Math.abs(z - z1) < 1e-15) break;
       }
+      /* the weight needs P_n' at the node itself, not at the last iterate */
+      legendre(z);
       x[i] = -z; x[n - 1 - i] = z;
-      w[i] = w[n - 1 - i] = 2 / ((1 - z * z) * pp * pp);
+      w[i] = w[n - 1 - i] = 2 / ((1 - z) * (1 + z) * pp * pp);
     }
+    if (n % 2) x[(n - 1) / 2] = 0;
     return (gaussCache[n] = { x: x, w: w });
   };
   /* composite Gauss-Legendre: int_a^b f */
@@ -1604,7 +1612,11 @@
     c.save();
     c.fillStyle = g; roundRect(c, x, top, bw, h, 3); c.fill();
     c.font = "500 11px " + pal.font; c.fillStyle = pal.faint; c.textAlign = "left"; c.textBaseline = "middle";
-    var tk = o.ticks || linTicks(lo, hi, Math.max(2, Math.round(h / 40))).v, fmt = o.fmt || function (v) { return tickText(v, Math.abs(hi - lo) / 5, false); };
+    /* labels are written to the precision of the actual tick spacing */
+    var lt = o.ticks ? null : linTicks(lo, hi, Math.max(2, Math.round(h / 40))), tk = o.ticks || lt.v, step = lt ? lt.step : Infinity;
+    if (!lt) for (var j = 1; j < tk.length; j++) { var dv = Math.abs(tk[j] - tk[j - 1]); if (dv > 0) step = Math.min(step, dv); }
+    if (!(step > 0) || !isFinite(step)) step = Math.abs(hi - lo) / 5;
+    var fmt = o.fmt || function (v) { return tickText(v, step, false); };
     tk.forEach(function (v) {
       var Y = bot - (v - lo) / (hi - lo) * h;
       if (Y < top - 1 || Y > bot + 1) return;
@@ -1839,19 +1851,26 @@
       });
       if (fire && onChange) onChange(value);
     }
+    /* a button can be switched off with disabled or aria-disabled="true" */
+    function off(b) { return b.disabled || b.getAttribute("aria-disabled") === "true"; }
     btns.forEach(function (b, i) {
       b.type = "button"; b.setAttribute("role", "radio");
-      b.addEventListener("click", function () { if (b.getAttribute("data-value") !== value) set(b.getAttribute("data-value"), true); });
+      b.addEventListener("click", function () { if (!off(b) && b.getAttribute("data-value") !== value) set(b.getAttribute("data-value"), true); });
       b.addEventListener("keydown", function (e) {
         var d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
         if (!d) return;
         e.preventDefault();
-        var nb = btns[(i + d + btns.length) % btns.length]; nb.focus(); set(nb.getAttribute("data-value"), true);
+        for (var k = 1; k < btns.length; k++) {
+          var nb = btns[(i + d * k + btns.length * k) % btns.length];
+          if (!off(nb)) { nb.focus(); set(nb.getAttribute("data-value"), true); return; }
+        }
       });
     });
     var init = btns.filter(function (b) { return b.getAttribute("aria-checked") === "true"; })[0] || btns[0];
     set(init.getAttribute("data-value"), false);
-    return { el: el, get value() { return value; }, set: function (v, fire) { set(v, fire); } };
+    return { el: el, get value() { return value; }, set: function (v, fire) { set(v, fire); },
+      /* switch the button for value v off (true) or on (false) */
+      disable: function (v, yes) { btns.forEach(function (b) { if (b.getAttribute("data-value") === String(v)) b.disabled = yes !== false; }); } };
   };
 
   /* preset chips: <div class="k-chips"><button class="k-chip" data-...>Name</button>...</div>;

@@ -454,7 +454,7 @@ function drawProfile(P, ctx) {
 | `endLabel(x, y, str, s)` | a label just past the end of a curve |
 | `field(data, nx, ny, {x0, x1, y0, y1, map, lo, hi, nodes, smooth, alpha})` | a heat map; `data[j*nx + i]` at `x_i, y_j`, `j = 0` at the bottom |
 | `contours(data, nx, ny, levels, {color, width, dash, alpha, x0, ...})` | contour lines of the same grid |
-| `colorbar({map, lo, hi, label, ticks, fmt})` | a slim color bar in the right margin |
+| `colorbar({map, lo, hi, label, ticks, fmt})` | a slim color bar in the right margin; labels are written to the precision of the tick spacing |
 | `cached(key, paint)` | `paint(P, ctx)` into a layer kept while the key, size, ranges and theme stay the same |
 | `clip()`, `unclip()` | clip to the plotting area |
 | `X(v)`, `Y(v)`, `invX(px)`, `invY(py)`, `inside(px, py)` | data and pixel coordinates |
@@ -477,7 +477,7 @@ draw and measure rich text.
 | `K.ui.fn(input, {vars, params, lhs, onChange(f, compiled), check(f), samples, preview})` | a formula field with its TeX preview and error line. Returns `{f, tex, ok, src, compiled, zero, uses(name), set(src, fire), recompile(fire)}` |
 | `K.ui.range(input, {fmt, onInput, onChange, log, marks: [{v, label}]})` | a slider inside `.k-field`; `log: true` moves on a log scale between the input's min and max. Returns `{value, refresh(), disabled}` |
 | `K.ui.num(input, {min, max, positive, params, onChange})` | a number field that accepts expressions; bad values are marked and ignored. Returns `{value}` |
-| `K.ui.seg(el, onChange)` | a segmented control. Returns `{value, set(v, fire)}` |
+| `K.ui.seg(el, onChange)` | a segmented control. Returns `{value, set(v, fire), disable(v, yes)}`; a disabled button is dimmed and skipped by the arrow keys |
 | `K.ui.chips(el, onPick(dataset, button))` | preset chips. Returns `{clear(), press(i), buttons}` |
 | `K.ui.toggle(input, onChange)` | a switch |
 | `K.ui.transport(el, {loop, onPlay, onStep, onReset, onChange})` | play, step and reset buttons (icons filled in) |
