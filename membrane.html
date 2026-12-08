@@ -590,11 +590,11 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   /* ===================================================================
      After the solve: symmetry, signs, multiplicities, nodal domains
      =================================================================== */
-  /* a mirror of the grid (y ↦ −y, x ↦ −x, or on a square grid one of the
-     diagonals, about the centre) that maps the inside nodes onto themselves
-     and keeps the matrix */
-  function mirror(G, M) {
-    var n = G.n, nx = G.nx, ny = G.ny, axes = nx === ny ? ["y", "x", "d", "a"] : ["y", "x"];
+  /* the mirrors of the grid (y ↦ −y, x ↦ −x, and on a square grid the two
+     diagonals, about the centre) that map the inside nodes onto themselves
+     and keep the matrix */
+  function mirrors(G, M) {
+    var n = G.n, nx = G.nx, ny = G.ny, axes = nx === ny ? ["y", "x", "d", "a"] : ["y", "x"], found = [];
     for (var t = 0; t < axes.length; t++) {
       var perm = new Int32Array(n), ok = true, ax = axes[t];
       for (var p = 0; p < n && ok; p++) {
@@ -604,31 +604,28 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         var k = G.id[j2 * nx + i2];
         if (k < 0 || Math.abs(M.diag[k] - M.diag[p]) > 1e-9 * M.diag[p]) ok = false; else perm[p] = k;
       }
-      if (ok) return { axis: axes[t], perm: perm };
+      if (ok) found.push({ axis: ax, perm: perm });
     }
-    return null;
+    return found;
   }
-  /* eigenvalues closer than the grid can resolve, a relative gap below
-     0.02 λh², count as one multiple eigenvalue. On a grid with a mirror,
-     a double splits into one even and one odd mode, so there only close
-     neighbours of opposite parity pair up, the closest first. */
+  /* Double eigenvalues. Symmetry makes them only in a shape that a turn
+     through 2π/k with k ≥ 3 leaves unchanged; the grid then splits most of
+     them slightly. In such a shape two neighbours count as one double when
+     their gap is below 0.02 λh² relative and, under each mirror of the grid,
+     they are not both even or both odd; the closest pairs first. In any shape
+     neighbours that agree to 10⁻⁸ are a double. */
   function closeTo(lam, i, h) { return lam[i + 1] - lam[i] < Math.max(1e-9, 0.02 * lam[i] * h * h) * lam[i]; }
-  function clusters(lam, h, par) {
-    var n = lam.length, first = new Int32Array(n), size = new Int32Array(n), i, k;
-    if (par) {
-      var cand = [];
-      for (i = 0; i < n; i++) { first[i] = i; size[i] = 1; }
-      for (i = 0; i + 1 < n; i++) if (closeTo(lam, i, h) && par[i] * par[i + 1] < 0) cand.push(i);
-      cand.sort(function (a, b) { return (lam[a + 1] - lam[a]) / lam[a] - (lam[b + 1] - lam[b]) / lam[b]; });
-      cand.forEach(function (c) { if (size[c] === 1 && size[c + 1] === 1) { first[c + 1] = c; size[c] = size[c + 1] = 2; } });
-      return { first: first, size: size };
+  function clusters(lam, h, pars, round) {
+    var n = lam.length, first = new Int32Array(n), size = new Int32Array(n), cand = [], i;
+    for (i = 0; i < n; i++) { first[i] = i; size[i] = 1; }
+    function gap(i) { return (lam[i + 1] - lam[i]) / lam[i]; }
+    for (i = 0; i + 1 < n; i++) {
+      var apart = pars.some(function (par) { return par[i] * par[i + 1] > 0; }),
+        split = !pars.length || pars.some(function (par) { return par[i] * par[i + 1] < 0; });
+      if (gap(i) < 1e-8 || round && closeTo(lam, i, h) && !apart && split) cand.push(i);
     }
-    for (i = 0; i < n;) {
-      var j = i + 1;
-      while (j < n && closeTo(lam, j - 1, h)) j++;
-      for (k = i; k < j; k++) { first[k] = i; size[k] = j - i; }
-      i = j;
-    }
+    cand.sort(function (a, b) { return gap(a) - gap(b); });
+    cand.forEach(function (c) { if (size[c] === 1 && size[c + 1] === 1) { first[c + 1] = c; size[c] = size[c + 1] = 2; } });
     return { first: first, size: size };
   }
   /* in a symmetric shape, turn the two modes of a double eigenvalue into
@@ -655,8 +652,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     }
     pairs.sort(function (x, z) { return x.lam - z.lam; });
   }
+  /* +1 for an even mode, −1 for an odd one, 0 for neither */
   function parities(pairs, G, sym) {
-    if (!sym) return null;
     var par = new Float64Array(pairs.length), perm = sym.perm;
     pairs.forEach(function (pr, k) { var v = pr.vec, s = 0; for (var p = 0; p < G.n; p++) s += v[p] * v[perm[p]]; par[k] = s > 0.5 ? 1 : s < -0.5 ? -1 : 0; });
     return par;
@@ -731,7 +728,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         } else if (phase === 1) {
           if (L.step(tEnd)) phase = 2;
         } else if (phase === 2) {
-          out = tidy(G, M, L, N); phase = 3;
+          out = tidy(G, M, L, N, sh.round); phase = 3;
         } else if (phase === 3) {
           out.lamHalf = lambda1(sh, N / 2); phase = exactShape ? 5 : 4;
         } else if (phase === 4) {
@@ -745,8 +742,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     };
     return job;
   }
-  function tidy(G, M, L, N) {
-    var pairs = L.pairs, sym = mirror(G, M), h = G.h, m, i, j, q, mo = 0;
+  function tidy(G, M, L, N, round) {
+    var pairs = L.pairs, syms = mirrors(G, M), sym = syms[0], h = G.h, m, i, j, q, mo = 0;
     alignPairs(pairs, G, M, sym);
     fixSigns(pairs, G);
     m = pairs.length;
@@ -762,10 +759,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       for (q = 0; q < G.n; q++) f[q] = v[q] / h;      /* ∫φ² = 1 on the grid */
       vecs.push(f);
     }
-    var cl = clusters(lam, h, parities(pairs, G, sym));
+    var cl = clusters(lam, h, syms.map(function (y) { return parities(pairs, G, y); }), round);
     return { N: N, h: h, n: G.n, bw: M.bw, G: { X: G.X, Y: G.Y, nx: G.nx, ny: G.ny, id: G.id, I: G.I, J: G.J, h: h },
       ghosts: M.ghosts, clamped: M.clamped, lam: lam, vecs: vecs, first: cl.first, size: cl.size, ortho: mo, resid: res,
-      sym: sym ? sym.axis : null, dim: L.dim, domains: {}, fields: {}, nodal: {} };
+      sym: syms.map(function (y) { return y.axis; }).join(""), dim: L.dim, domains: {}, fields: {}, nodal: {} };
   }
 
   /* ===================================================================
@@ -775,14 +772,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   function rectShape(a, b) {
     var sh = { kind: "rect", key: "rect|" + a + "|" + b, a: a, b: b, box: [0, a, 0, b], lengthScale: true,
       s: function (x, y) { return Math.min(x, a - x, y, b - y); },
-      loops: [[0, 0, a, 0, a, b, 0, b]], A: a * b, P: 2 * (a + b), corner: null };
+      loops: [[0, 0, a, 0, a, b, 0, b]], A: a * b, P: 2 * (a + b), corner: null, round: a === b };
     return sh;
   }
   function diskShape(a) {
     var L = [], m = 720;
     for (var i = 0; i < m; i++) { var t = 2 * PI * i / m; L.push(a * Math.cos(t), a * Math.sin(t)); }
     return { kind: "disk", key: "disk|" + a, a: a, box: [-a, a, -a, a], lengthScale: true,
-      s: function (x, y) { return a - Math.sqrt(x * x + y * y); }, loops: [L], A: PI * a * a, P: 2 * PI * a, corner: null };
+      s: function (x, y) { return a - Math.sqrt(x * x + y * y); }, loops: [L], A: PI * a * a, P: 2 * PI * a, corner: null, round: true };
   }
   function polarShape(rf, src) {
     var M = 2048, dt = 2 * PI / M, r = new Float64Array(M), i, big = 0, small = Infinity;
@@ -809,6 +806,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       s: function (x, y) { var t = Math.atan2(y, x); if (t < 0) t += 2 * PI; return rf(t) - Math.sqrt(x * x + y * y); },
       loops: [L], A: A, P: Pm };
     sh.corner = sharpestConcave(sh.loops, 3 * Pm / M);
+    /* unchanged by a turn through 2π/k for some k from 3 to 32? */
+    for (var k = 3; k <= 32 && !sh.round; k++) {
+      sh.round = true;
+      for (i = 0; i < 97 && sh.round; i++) {
+        var t = 2 * PI * (i + 0.37) / 97;
+        if (!(Math.abs(rf(t + 2 * PI / k) - rf(t)) <= 1e-9 * big)) sh.round = false;
+      }
+    }
     if (small < 0.02 * big) sh.warn = "r(θ) comes within " + K.fmt(small, 2) + " of the origin, so the shape is nearly pinched there.";
     return sh;
   }
@@ -852,9 +857,38 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var pieces = components(S, nx, ny);
     var sh = { kind: "region", key: "region|" + src + "|" + R, box: [x0, x1, y0, y1], lengthScale: false, s: sfun,
       loops: loops, A: A, P: Pm, corner: sharpestConcave(loops, 3 * d), pieces: pieces };
+    sh.round = pieces > 1 || turns(sfun, loops, A);
     if (pieces > 1) sh.warn = "The region falls into " + pieces + " separate pieces; their modes are computed together.";
     else if (touch) sh.warn = "The region reaches the edge of the box, which then cuts it off.";
     return sh;
+  }
+  /* Is the region unchanged by a turn through 2π/k about its centroid, for
+     some k from 3 to 32? 1024 points spread over a disc around the centroid
+     must keep their side of the boundary, up to two of them. */
+  function turns(sfun, loops, A) {
+    var cx = 0, cy = 0, ext = 0, i, k, p;
+    loops.forEach(function (L) {
+      for (var q = 0, m = L.length / 2; q < m; q++) {
+        var q2 = (q + 1) % m, w = L[2 * q] * L[2 * q2 + 1] - L[2 * q2] * L[2 * q + 1];
+        cx += (L[2 * q] + L[2 * q2]) * w / (6 * A); cy += (L[2 * q + 1] + L[2 * q2 + 1]) * w / (6 * A);
+      }
+    });
+    loops.forEach(function (L) { for (var q = 0; q < L.length; q += 2) ext = Math.max(ext, Math.hypot(L[q] - cx, L[q + 1] - cy)); });
+    function halton(i, b) { var f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
+    var rho = [], phi = [], side = [];
+    for (i = 1; i <= 1024; i++) {
+      rho.push(1.05 * ext * Math.sqrt(halton(i, 2))); phi.push(2 * PI * halton(i, 3));
+      side.push(sfun(cx + rho[i - 1] * Math.cos(phi[i - 1]), cy + rho[i - 1] * Math.sin(phi[i - 1])) > 0);
+    }
+    for (k = 3; k <= 32; k++) {
+      var miss = 0;
+      for (p = 0; p < 1024 && miss < 3; p++) {
+        var t = phi[p] + 2 * PI / k;
+        if ((sfun(cx + rho[p] * Math.cos(t), cy + rho[p] * Math.sin(t)) > 0) !== side[p]) miss++;
+      }
+      if (miss < 3) return true;
+    }
+    return false;
   }
   /* connected pieces of {S > 0} on the sampling grid */
   function components(S, nx, ny) {

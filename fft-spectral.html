@@ -638,11 +638,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   /* ===================================================================
      Evolution on the ring
      =================================================================== */
-  /* the spectral solution at the given times on F >= M points, two times per FFT */
+  /* the spectral solution at the given times on F points, two times per FFT.
+     With F < M the waves fold onto the F points, which still gives the exact
+     values there. */
   function evolveRows(c, Pp, kap, a, times, F) {
     var M = c.M, h = M >> 1, n = times.length, out = new Float64Array(n * F), R = new Float64Array(F), I = new Float64Array(F);
     function put(k, cr, ci, ar, ai, br, bi) {
-      var idx = k >= 0 ? k : F + k;
+      var idx = ((k % F) + F) % F;
       var xr = cr * ar - ci * ai, xm = cr * ai + ci * ar, yr = cr * br - ci * bi, ym = cr * bi + ci * br;
       R[idx] += xr - ym; I[idx] += xm + yr;
     }
@@ -744,7 +746,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     runVersion++;
     var times = new Float64Array(ROWS + 1), i;
     for (i = 0; i <= ROWS; i++) times[i] = st.T * i / ROWS;
-    var Fm = Math.max(256, cur.M), plan = evolvePlan(cur.c, cur.M, pr.P, st.kap, st.a, st.T);
+    var Fm = K.clamp(cur.M, 256, 512), plan = evolvePlan(cur.c, cur.M, pr.P, st.kap, st.a, st.T);
     ev = { M: cur.M, Fm: Fm, times: times, U: evolveRows(cur.c, pr.P, st.kap, st.a, times, Fm), plan: plan,
       kap: st.kap, a: st.a, T: st.T, W: null, pending: false, version: runVersion, exact: {} };
     view = ranges();
@@ -986,10 +988,38 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     for (var j = 0; j < ev.M; j++) eS = Math.max(eS, Math.abs(sp.nodes[j] - ex[j * sd]));
     var spec = " The spectral solution is within " + f2(eS) + " of the exact one at the nodes.";
     if (m === 0) { K.ui.check("#ck-cn", "off", "0", "At t = 0 both start from the samples. " + steps); return; }
-    var w = cnRow(m), e = 0;
-    for (j = 0; j < ev.M; j++) e = Math.max(e, Math.abs(w[j] - sp.nodes[j]));
+    var w = cnRow(m), e = 0, parts = cnParts(m), res = 0;
+    for (j = 0; j < ev.M; j++) {
+      var gap = w[j] - sp.nodes[j];
+      e = Math.max(e, Math.abs(gap)); res = Math.max(res, Math.abs(gap - parts.x[j] - parts.t[j]));
+    }
     var rel = e / view.span;
-    K.ui.check("#ck-cn", K.ui.agree(rel, 0.01), f2(e), K.pct(rel, rel < 0.001 ? 3 : 2) + " of the range of u. " + steps + spec);
+    K.ui.check("#ck-cn", K.ui.agree(rel, 0.01), f2(e), K.pct(rel, rel < 0.001 ? 3 : 2) + " of the range of u. " + steps + spec +
+      " Split wave by wave, the centered differences in x make " + f2(num.maxAbs(parts.x)) + " of the gap and the time step " + f2(num.maxAbs(parts.t)) +
+      "; the two add up to the gap within " + f2(res) + ".");
+  }
+  /* Crank–Nicolson treats each wave on its own: the centered differences turn
+     −κξ² − iaξ into λ = −(4κ/h²)sin²(ξh/2) − i(a/h)sin(ξh), and each step
+     multiplies by G = (1 + λΔt/2)/(1 − λΔt/2). At the nodes, the part of the gap
+     from x is the sum of c_k(e^{λt} − e^{−κξ²t − iaξt}), the part from t that of
+     c_k(G^n − e^{λt}). */
+  function cnParts(m) {
+    var p = ev.plan, h = p.h, n = m * p.per, t = ev.times[m], kap = ev.kap, a = ev.a, Pp = pr.P, hd = 0.5 * p.dt, lr = 0, li = 0;
+    function lam(k) { var th = 2 * PI * k / Pp * h, s = Math.sin(th / 2); lr = -4 * kap / (h * h) * s * s; li = -a / h * Math.sin(th); }
+    var px = synth(cur.c, ev.M, function (k, mm) {
+      var xi = 2 * PI * k / Pp, de = Math.exp(-kap * xi * xi * t), pe = -a * xi * t;
+      lam(k);
+      var ds = Math.exp(lr * t), ps = li * t;
+      mm[0] = ds * Math.cos(ps) - de * Math.cos(pe); mm[1] = ds * Math.sin(ps) - de * Math.sin(pe);
+    });
+    var pt = synth(cur.c, ev.M, function (k, mm) {
+      lam(k);
+      var nr = 1 + hd * lr, ni = hd * li, dr = 1 - hd * lr, di = -hd * li, dd = dr * dr + di * di;
+      var gr = (nr * dr + ni * di) / dd, gi = (ni * dr - nr * di) / dd, mg = Math.pow(Math.hypot(gr, gi), n), ag = n * Math.atan2(gi, gr);
+      var ds = Math.exp(lr * t), ps = li * t;
+      mm[0] = mg * Math.cos(ag) - ds * Math.cos(ps); mm[1] = mg * Math.sin(ag) - ds * Math.sin(ps);
+    });
+    return { x: px, t: pt };
   }
 
   /* ===================================================================
@@ -1325,6 +1355,45 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     convTip.show(P.X(M), P.r.y0 + 8, "M = " + M + " · " + ser.slice().reverse().map(function (q) { return q.name + " " + f2(q.E[best]); }).join(" · "));
   }
 
+  /* contour lines by marching squares, as P.contours draws them but without
+     making a function and an object for every cell, which made the map take
+     100 to 200 ms. A saddle cell joins the corners above the level when the
+     mean of its four values is above it. */
+  var SEG = [null, [3, 0], [0, 1], [3, 1], [1, 2], [3, 2, 0, 1], [0, 2], [3, 2], [2, 3], [0, 2], [0, 3, 1, 2], [1, 2], [1, 3], [0, 1], [0, 3], null];
+  var SEG_APART = { 5: [3, 0, 1, 2], 10: [0, 1, 2, 3] };
+  function edgeAt(k, a, b, d, e, X0, X1, Y0, Y1, out) {
+    if (k === 0) { out[0] = X0 + (X1 - X0) * a / (a - b); out[1] = Y0; }
+    else if (k === 1) { out[0] = X1; out[1] = Y0 + (Y1 - Y0) * b / (b - e); }
+    else if (k === 2) { out[0] = X0 + (X1 - X0) * d / (d - e); out[1] = Y1; }
+    else { out[0] = X0; out[1] = Y0 + (Y1 - Y0) * a / (a - d); }
+  }
+  function contourLines(P, U, nx, ny, levels, o) {
+    var c = P.ctx, px = new Float64Array(nx), py = new Float64Array(ny), pt = [0, 0], i, j, q;
+    for (i = 0; i < nx; i++) px[i] = P.X(o.x0 + (o.x1 - o.x0) * i / (nx - 1));
+    for (j = 0; j < ny; j++) py[j] = P.Y(o.y0 + (o.y1 - o.y0) * j / (ny - 1));
+    P.clip(); c.save();
+    c.strokeStyle = o.color; c.globalAlpha = o.alpha; c.lineWidth = o.width; c.setLineDash([]);
+    for (var li = 0; li < levels.length; li++) {
+      var L = levels[li];
+      c.beginPath();
+      for (j = 0; j + 1 < ny; j++) {
+        var r0 = j * nx, r1 = r0 + nx, Y0 = py[j], Y1 = py[j + 1];
+        for (i = 0; i + 1 < nx; i++) {
+          var a = U[r0 + i] - L, b = U[r0 + i + 1] - L, d = U[r1 + i] - L, e = U[r1 + i + 1] - L;
+          var code = (a > 0 ? 1 : 0) | (b > 0 ? 2 : 0) | (e > 0 ? 4 : 0) | (d > 0 ? 8 : 0);
+          if (code === 0 || code === 15) continue;
+          var s = (code === 5 || code === 10) && a + b + d + e <= 0 ? SEG_APART[code] : SEG[code];
+          for (q = 0; q < s.length; q += 2) {
+            edgeAt(s[q], a, b, d, e, px[i], px[i + 1], Y0, Y1, pt); c.moveTo(pt[0], pt[1]);
+            edgeAt(s[q + 1], a, b, d, e, px[i], px[i + 1], Y0, Y1, pt); c.lineTo(pt[0], pt[1]);
+          }
+        }
+      }
+      c.stroke();
+    }
+    c.restore(); P.unclip();
+  }
+
   function drawMap(P, ctx) {
     if (!pr || !ev) return;
     var v = view, nx = ev.Fm, ny = ROWS + 1, T = ev.T;
@@ -1332,7 +1401,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     P.begin();
     P.cached("map" + ev.version + v.map, function () {
       P.field(ev.U, nx, ny, { x0: 0, x1: pr.P * (nx - 1) / nx, y0: 0, y1: T, map: v.map, lo: v.clo, hi: v.chi, smooth: true });
-      if (v.levels.length) P.contours(ev.U, nx, ny, v.levels, { x0: 0, x1: pr.P * (nx - 1) / nx, y0: 0, y1: T, color: P.pal.ink, alpha: P.pal.dark ? 0.32 : 0.24, width: 0.8 });
+      if (v.levels.length) contourLines(P, ev.U, nx, ny, v.levels, { x0: 0, x1: pr.P * (nx - 1) / nx, y0: 0, y1: T, color: P.pal.ink, alpha: P.pal.dark ? 0.32 : 0.24, width: 0.8 });
     });
     frame(P, null, true);
     P.colorbar({ map: v.map, lo: v.clo, hi: v.chi, label: "$u$" });

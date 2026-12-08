@@ -211,7 +211,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         <li>In <b>Projectile with drag</b> the first correction is \(y_1 = t^3/6 - t^2/2\), negative for \(t &lt; 3\): drag lowers the path. Choose <b>Terms</b> and compare with the dots from differences in \(\varepsilon\).</li>
         <li><b>Slow forcing</b> depends on \(\varepsilon t\), so \(y_1 = 1 - e^{-t} - t\) grows like \(t\): it is the start of the expansion of \(e^{-\varepsilon t}\). Raise \(T\) to 40 and watch the error lines rise.</li>
         <li>In <b>Stiffer middle</b> step through the modes. For \(n \ge 2\), \(\Lambda_1 = n^2\pi^2/2\) exactly, while for \(n = 1\) it is \(\pi^2/4\): the first mode feels less of the stiffening because its slope is small where \(p_1\) is large.</li>
-        <li>Type \(\sigma_1 = \) H(x − 0.5) with \(p_1 = 0\), a heavier right half. The moments now fall like \(1/k\), and the sum for \(\Lambda_2\) converges slowly; the tail estimate brings it into agreement with the shooting.</li>
+        <li>Type \(p_1 = \) H(x − 0.5) and \(\sigma_1 = 0\), a stiffer right half, and choose \(n = 2\). The moments now fall like \(1/k\) and the terms of the sum for \(\Lambda_2\) like \(1/m^2\), so the sum to \(m = 512\) misses about 0.1% of \(\Lambda_2\); with the tail estimate it agrees with the shooting to about \(10^{-6}\). For odd \(n\) the jump sits where \(\varphi_n'\) vanishes, and the sum converges much faster.</li>
       </ul>
     </section>
   </div>
@@ -501,7 +501,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var p = Math.log((m1 / m0) / (r1[half] / r0[half])) / Math.log(iv.ts[n - 1] / iv.ts[half]);
     return { p: p, catchUp: function (e) {
       /* the first grid time with eps max|y1| >= max|y0|, or the power law carried past T */
-      for (var j = 0; j < n; j++) if (e * r1[j] >= r0[j]) return { t: iv.ts[j], seen: true };
+      for (var j = 0; j < n; j++) if (r0[j] > 0 && e * r1[j] >= r0[j]) return { t: iv.ts[j], seen: true };
       return { t: iv.ts[n - 1] * Math.pow(m0 / (e * m1), 1 / Math.max(p, 0.1)), seen: false };
     } };
   }
@@ -637,9 +637,12 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         var d = res.lam[q] - ln, e = eps[q];
         res.E[0][q] = Math.abs(d - e * L1); res.E[1][q] = Math.abs(d - e * L1 - e * e * L2);
       }
-      res.floor = Math.max(0.1 * Math.abs(res.rough - res.lam[qf]), 1e-14 * ln);
+      /* the shooting is good to a few parts in 10^12 of lambda (against exact
+         eigenvalues for constant coefficients), so the floor is relative */
+      var scale = function (e) { return Math.max(ln, Math.abs(ln + e * L1 + e * e * L2)); };
+      res.floor = Math.max(0.1 * Math.abs(res.rough - res.lam[qf]) / scale(eps[qf]), 3e-12);
       var del2 = Math.abs(L2 - res.L2n);
-      res.fl = function (k, e) { return res.floor + (k === 1 ? e * e * del2 : 0); };
+      res.fl = function (k, e) { return res.floor * scale(e) + (k === 1 ? e * e * del2 : 0); };
       var v2 = Math.abs(L2) < 1e-9 * ln, v3 = Math.abs(res.L3n) < 1e-6 * ln;
       res.vanish = [v2, v3];
       res.exp = [v2 ? (v3 ? 4 : 3) : 2, v3 ? 4 : 3];
@@ -654,19 +657,26 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var eps = res.eps;
     res.clean = [];
     res.fits = [];
+    /* the slope from up to nine points with eps <= FITMAX, or null if fewer than four */
+    var fitOver = function (k, mask) {
+      var lx = [], ly = [], first = -1, last = -1;
+      for (var q = 0; q < NE && lx.length < 9; q++) if (mask[q] && eps[q] <= FITMAX * (1 + 1e-9)) {
+        lx.push(Math.log(eps[q])); ly.push(Math.log(res.E[k][q]));
+        if (first < 0) first = q;
+        last = q;
+      }
+      return lx.length >= 4 ? { slope: num.fitLine(lx, ly).slope, first: first, last: last } : null;
+    };
     for (var k = 0; k < lines; k++) {
-      var ok = [], lx = [], ly = [], first = -1, last = -1;
+      /* plotted: ten times the floor; fitted: a hundred times, if there are enough such points */
+      var ok = [], strict = [];
       for (var q = 0; q < NE; q++) {
-        var E = res.E[k][q];
-        ok[q] = isFinite(E) && E > 10 * res.fl(k, eps[q]);
-        if (ok[q] && eps[q] <= FITMAX * (1 + 1e-9) && lx.length < 9) {
-          lx.push(Math.log(eps[q])); ly.push(Math.log(E));
-          if (first < 0) first = q;
-          last = q;
-        }
+        var E = res.E[k][q], f = res.fl(k, eps[q]);
+        ok[q] = isFinite(E) && E > 10 * f;
+        strict[q] = isFinite(E) && E > 100 * f;
       }
       res.clean.push(ok);
-      res.fits.push(lx.length >= 4 ? { slope: num.fitLine(lx, ly).slope, first: first, last: last } : null);
+      res.fits.push(fitOver(k, strict) || fitOver(k, ok));
     }
     sw = res;
     showChecks(); errPlot.render(); errSub();
@@ -833,11 +843,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (st.mode === "ivp") {
       var ok = iv && iv.ok, E = ok && ivRef && ivRef.ok ? ivRef.E : null;
       L = ["ε", "Largest |y₁|", "Largest |y₂|", "Error, one term", "Error, two terms", "Error, three terms"];
-      V = [fe(st.eps), ok ? K.fmt(iv.s1, 4) : "—", ok ? K.fmt(iv.s2, 4) : "—", E ? K.fmt(E[0], 3) : "—", E ? K.fmt(E[1], 3) : "—", E ? K.fmt(E[2], 3) : "—"];
+      var big = function (k, v) { return !ok ? "—" : iv.vanish[k] && v > 0 ? "≈ 0" : K.fmt(v, 4); };
+      V = [fe(st.eps), big(1, iv.s1), big(2, iv.s2), E ? K.fmt(E[0], 3) : "—", E ? K.fmt(E[1], 3) : "—", E ? K.fmt(E[2], 3) : "—"];
     } else {
       var g = eg && eg.ok ? eg : null, a = g && egAt ? egAt : null;
       L = ["ε", "Λ₁", "Λ₂", "λ" + sub(st.n) + "(ε)", "Error, tangent", "Error, parabola"];
-      V = [fe(st.eps), g ? K.fmt(g.sh.L1, 6) : "—", g ? K.fmt(g.sh.L2, 6) : "—", a ? K.fmt(a.lam, 9) : "—", a ? K.fmt(a.E[0], 3) : "—", a ? K.fmt(a.E[1], 3) : "—"];
+      /* values below the accuracy of the moments are roundoff */
+      var lam = function (v) { return !g ? "—" : v !== 0 && Math.abs(v) < 1e-12 * g.ln ? "≈ 0" : K.fmt(v, 6); };
+      V = [fe(st.eps), lam(g && g.sh.L1), lam(g && g.sh.L2), a ? K.fmt(a.lam, 9) : "—", a ? K.fmt(a.E[0], 3) : "—", a ? K.fmt(a.E[1], 3) : "—"];
     }
     for (i = 0; i < 6; i++) { K.$("#sl-" + (i + 1)).textContent = L[i]; K.$("#sv-" + (i + 1)).textContent = V[i]; }
   }
@@ -966,7 +979,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     P.setX(EMIN, top).setY(yr[0], yr[1]);
     P.begin(); P.grid(); P.axes();
     if (ready && okProblem) {
-      var fy = 10 * sw.floor;
+      var fy = 10 * sw.fl(0, EMIN);
       if (fy > yr[0] * 1.5) {
         P.band([EMIN, top], yr[0], Math.min(fy, yr[1]), { color: K.alpha(pal.ink, pal.dark ? 0.07 : 0.045) });
         P.text(top, Math.min(fy, yr[1]), "solver accuracy", { align: "right", baseline: "bottom", dx: -5, dy: -3, size: 11, color: pal.faint });

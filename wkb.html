@@ -891,7 +891,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var m = Math.min(KK - 1, Math.max(n + 3, 7)), avg = (E[m] - E[0]) / Math.max(m, 1), Etop = E[m] + 0.75 * avg;
     var c = spans(S, Etop), xa = c.length ? c[0][0] : S.xs[0], xb = c.length ? c[c.length - 1][1] : S.xs[last], wd = xb - xa;
     var span = Etop - S.vmin;
-    return { n: n, psi: psi, W: W, big: big, m: m, Etop: Etop, amp: 0.42 * avg,
+    /* the state is drawn at its level, scaled to the gap to the nearest other
+       level; the two levels of a near pair count as one */
+    var gap = Infinity, k;
+    for (k = n - 1; k >= 0; k--) if (E[n] - E[k] > 0.05 * avg) { gap = E[n] - E[k]; break; }
+    for (k = n + 1; k < KK; k++) if (E[k] - E[n] > 0.05 * avg) { gap = Math.min(gap, E[k] - E[n]); break; }
+    if (!isFinite(gap)) gap = avg;
+    return { n: n, psi: psi, W: W, big: big, m: m, Etop: Etop, amp: Math.min(0.45 * gap, 0.13 * span),
       xlo: Math.max(S.xs[0], xa - 0.2 * wd), xhi: Math.min(S.xs[last], xb + 0.2 * wd),
       ylo: S.vmin - 0.07 * span, yhi: Etop + 0.03 * span, spans: spans(S, E[n]) };
   }
@@ -1042,7 +1048,9 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       else {
         var c = v.spans, a = c[0], b = c[c.length - 1], left = a[2] ? "wall" : K.fmt(a[0], 3), right = b[3] ? "wall" : K.fmt(b[1], 3);
         var sym = !a[2] && !b[3] && Math.abs(a[0] + b[1]) <= 1e-6 * (Math.abs(a[0]) + Math.abs(b[1]));
-        tp.innerHTML = (sym ? "±" + K.fmt(b[1], 3) : left + ", " + right) + (c.length > 1 ? "<small>" + c.length + " wells</small>" : "");
+        if (c.length === 1) tp.textContent = sym ? "±" + K.fmt(b[1], 3) : left + ", " + right;
+        else if (c.length === 2 && sym) tp.textContent = "±" + K.fmt(b[0], 3) + ", ±" + K.fmt(b[1], 3);
+        else tp.innerHTML = left + " … " + right + "<small>" + c.length + " wells</small>";
       }
     }
   }
@@ -1139,7 +1147,12 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     /* the state at its level */
     var sc = v.amp / v.big, e0 = E[v.n], yN = new Float64Array(nx), yW = new Float64Array(nx);
     for (i = 0; i < nx; i++) { yN[i] = e0 + sc * v.psi[i]; yW[i] = e0 + sc * v.W.y[i]; }
-    P.line(xs, yN, bandStyle(pal));
+    /* the computed state fades out where its tails have decayed into the forbidden region */
+    var env = new Float64Array(nx), run = 0, fade = new Float64Array(nx);
+    for (i = 0; i < nx; i++) { run = Math.max(run, Math.abs(v.psi[i])); env[i] = run; }
+    for (run = 0, i = nx - 1; i >= 0; i--) { run = Math.max(run, Math.abs(v.psi[i])); fade[i] = smooth01(Math.min(env[i], run) / (0.03 * v.big)); }
+    var bs = bandStyle(pal);
+    P.line(xs, yN, { color: fadeStroke(P, bs.color, xs, fade), width: bs.width, alpha: bs.alpha });
     P.line(xs, yW, { color: fadeStroke(P, s[1], xs, v.W.op), width: 1.9 });
     setText("#main-title", "Level " + v.n + " in the well");
     P.cv.setAttribute("aria-label", "The potential with its levels; level " + v.n + " is drawn at its energy, computed and in WKB form, with the Bohr–Sommerfeld levels as ticks.");

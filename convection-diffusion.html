@@ -223,7 +223,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         <li>Open <b>Outflow layer</b>: the fitted scheme is exact at every node with 16 cells. Switch to <b>Upwind</b> or <b>Central</b> and drag \(\varepsilon\) down to see why fitting matters.</li>
         <li>Open <b>Shishkin mesh</b> and compare the two curves in <b>Convergence</b>: on the uniform mesh the error of upwinding grows with \(N\) up to about 500 cells, while on the Shishkin mesh it falls steadily, with a slope a little shallower than \(-1\) because of the \(\ln N\). Choose <b>Bakhvalov</b> and the slope becomes \(-1\).</li>
         <li>In <b>Reaction layers</b> the flow is zero, so the three schemes are the same; the two layers are \(\sqrt{\varepsilon}\) wide. Drag \(\varepsilon\) and watch the magnified layer keep its shape.</li>
-        <li>In <b>Interior layer</b>, type \(b(x) =\) x - 1/2 instead. The flow now leaves the middle in both directions: two boundary layers appear, and at small \(\varepsilon\) the reference flags the problem as too ill-conditioned to trust.</li>
+        <li>In <b>Interior layer</b>, type \(b(x) =\) x - 1/2 instead. The flow now leaves the middle in both directions: layers form at both ends, and the middle settles at the average of the end values. Then type \(f(x) =\) 1. With a source and no reaction the solution grows like \(\sqrt{2\pi\varepsilon}\,e^{1/8\varepsilon}\), and the tool flags the reference as untrustworthy; raise \(\varepsilon\) to 0.02 and it settles.</li>
       </ul>
     </section>
   </div>
@@ -847,6 +847,9 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   function otherMesh() { return st.mesh === "uniform" ? "shishkin" : "uniform"; }
   function convKey() { return problemKey + ":" + st.scheme + ":" + st.mesh; }
   function needMod() { return st.scheme === "upwind" && cur && cur.mesh.kind === "uniform" && A && A.bmax > 0; }
+  /* halving the reference's elements moved it by more than 1e-6 of its size */
+  var SELF_BAD = 1e-6;
+  function untrusted() { return extra.selfKey === problemKey && extra.self > SELF_BAD; }
   var extrasLater = K.debounce(runExtras, 260);
   function runExtras() {
     if (!pb || badMsg || !ref || !ref.ok || !cur) return;
@@ -935,19 +938,25 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       ["#ck-err", "#ck-osc", "#ck-order", "#ck-ref", "#ck-add"].forEach(function (s) { K.ui.check(s, "off", "—", badMsg ? "Needs valid formulas." : "Needs a solution."); });
       return;
     }
-    var span = ref.span, i;
+    showRefCheck();
+    if (untrusted()) {
+      ["#ck-err", "#ck-osc", "#ck-order", "#ck-add"].forEach(function (s) { K.ui.check(s, "off", "—", "No comparison: the reference cannot be trusted for this problem."); });
+      return;
+    }
+    var span = ref.span;
     /* the error at the nodes */
     var rel = cur.err / span;
     K.ui.check("#ck-err", K.ui.agree(rel, 0.01), K.fmt(cur.err, 2),
       "Largest difference, " + (rel >= 1e-4 ? K.pct(rel, rel < 0.001 ? 3 : rel < 0.1 ? 2 : 0) : K.fmt(rel, 2)) + " of the solution’s range, at x = " + K.fmt(cur.errAt, 3, { trim: true }) + ".");
     /* wiggles */
-    var extraW = Math.max(0, cur.wig - cur.wigRef), pe = cur.pe, why;
-    if (A.bmax === 0) why = "With b = 0 the three schemes are all central differences for −εy″ + cy, which keep the maximum principle when c ≥ 0.";
-    else if (st.scheme === "central") why = pe > 1 ? (extraW ? "Central differences lose the maximum principle when Peₕ > 1; here Peₕ = " + K.fmt(pe, 3) + "."
-      : "Peₕ = " + K.fmt(pe, 3) + " > 1 allows wiggles, but none show away from the layers here.")
-      : "Central differences keep the maximum principle while Peₕ ≤ 1; here Peₕ = " + K.fmt(pe, 3) + ".";
-    else why = (st.scheme === "upwind" ? "Upwinding" : "The fitted scheme") + " keeps the maximum principle for every Peₕ" + (extraW ? ", so these come from c < 0 or the data." : ".");
-    K.ui.check("#ck-osc", extraW ? "bad" : "ok", String(extraW),
+    var extraW = Math.max(0, cur.wig - cur.wigRef), pe = cur.pe, peText = K.fmt(pe, 3), why;
+    var cause = extraW ? ", so these come from c < 0 or from data that change within a cell." : ".", lost = st.scheme === "central" && A.bmax > 0 && pe > 1;
+    if (A.bmax === 0) why = "With b = 0 the three schemes are all central differences for −εy″ + cy, which keep the maximum principle when c ≥ 0" + cause;
+    else if (lost) why = extraW ? "Central differences lose the maximum principle when Peₕ > 1; here Peₕ = " + peText + "."
+      : "Peₕ = " + peText + " > 1 allows wiggles, but none show away from the layers here.";
+    else if (st.scheme === "central") why = "Central differences keep the maximum principle while Peₕ ≤ 1; here Peₕ = " + peText + cause;
+    else why = (st.scheme === "upwind" ? "Upwinding" : "The fitted scheme") + " keeps the maximum principle for every Peₕ" + cause;
+    K.ui.check("#ck-osc", !extraW ? "ok" : lost ? "bad" : "warn", String(extraW),
       (extraW ? "Sign changes of Yᵢ₊₁ − Yᵢ: " + cur.wig + " for the scheme, " + cur.wigRef + " for the reference. " : "As many sign changes of Yᵢ₊₁ − Yᵢ as the reference (" + cur.wigRef + "). ") + why);
     /* order */
     var o = cur.order, th = theory(cur.mesh.kind, st.N);
@@ -962,19 +971,6 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       K.ui.check("#ck-order", state, K.fixed(p, 2),
         "Errors " + K.fmt(o.e2, 2) + " with N/2 and " + K.fmt(o.e1, 2) + " with N. " + th.text);
     }
-    /* the reference */
-    var what = K.$("#ck-ref .what"), sizeText = ref.K + " elements of degree 20, " + ref.n.toLocaleString("en-US") + " unknowns, " + K.fmt(ref.ms, 2, { trim: true }) + " ms";
-    if (ref.closed !== null) {
-      what.textContent = "Reference against the closed form";
-      K.ui.check("#ck-ref", K.ui.agree(ref.closed, 1e-9), K.fmt(ref.closed, 2),
-        "Largest difference relative to the solution’s size, at " + (ref.n + xPlot.length).toLocaleString("en-US") + " points. Chebyshev collocation: " + sizeText + ".");
-    } else {
-      what.textContent = "Reference against itself on halved elements";
-      if (extra.selfKey !== problemKey) K.ui.check("#ck-ref", "off", "…", "Solving again with every element halved.");
-      else K.ui.check("#ck-ref", K.ui.agree(extra.self, 1e-9), K.fmt(extra.self, 2),
-        extra.self <= 1e-6 ? "Relative change when every element is halved; b, c or f vary, so there is no closed form. Chebyshev collocation: " + sizeText + "."
-          : "Halving every element changes the reference by this much: the problem is too ill-conditioned for any solver to settle.");
-    }
     /* upwinding as added diffusion */
     if (!add.hidden) {
       var md = extra.mod;
@@ -987,6 +983,23 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
             : "Not closer than to the true solution (" + K.fmt(md.e, 2) + "): at Peₕ = " + K.fmt(cur.pe, 3) + " the added diffusion still leaves a layer under a cell wide, which no three-point scheme follows.");
       }
     }
+  }
+
+  /* the reference: against the closed form, or against itself on halved elements */
+  function showRefCheck() {
+    var what = K.$("#ck-ref .what"), sizeText = ref.K + " elements of degree 20, " + ref.n.toLocaleString("en-US") + " unknowns, " + K.fmt(ref.ms, 2, { trim: true }) + " ms";
+    if (ref.closed !== null) {
+      what.textContent = "Reference against the closed form";
+      K.ui.check("#ck-ref", K.ui.agree(ref.closed, 1e-9), K.fmt(ref.closed, 2),
+        "Largest difference relative to the solution’s size, at " + (ref.n + xPlot.length).toLocaleString("en-US") + " points. Chebyshev collocation: " + sizeText + ".");
+      return;
+    }
+    what.textContent = "Reference against itself on halved elements";
+    var d = extra.self;
+    if (extra.selfKey !== problemKey) K.ui.check("#ck-ref", "off", "…", "Solving again with every element halved.");
+    else if (d <= 1e-9) K.ui.check("#ck-ref", "ok", K.fmt(d, 2), "Relative change when every element is halved; b, c or f vary, so there is no closed form. Chebyshev collocation: " + sizeText + ".");
+    else if (d <= SELF_BAD) K.ui.check("#ck-ref", "warn", K.fmt(d, 2), "Relative change when every element is halved: the problem is ill-conditioned, and the reference is good to about this accuracy. Chebyshev collocation: " + sizeText + ".");
+    else K.ui.check("#ck-ref", "bad", K.fmt(d, 2), "Halving every element changes the reference by this much: the problem is too ill-conditioned for any solver to settle.");
   }
 
   function showStats() {
@@ -1022,7 +1035,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (badMsg) return showFlag("bad", badMsg);
     if (!ref || !ref.ok) return showFlag("bad", A && A.cmin < 0 ? "The problem has no unique solution: with c(x) < 0 the equation with zero data can have a solution other than zero." : "The reference’s linear system is singular.");
     if (!cur.Y) return showFlag("bad", "The scheme’s linear system is singular at this N.");
-    if (extra.selfKey === problemKey && extra.self > 1e-6) {
+    if (untrusted()) {
       var rep = A.tps.filter(function (t) { return !t.attract; })[0], why;
       if (A.cmin < 0) why = "with c(x) < 0 it is close to a problem without a unique solution";
       else if (rep) why = "the flow leaves x = " + K.fmt(rep.x, 3, { trim: true }) + " in both directions, which makes it badly conditioned when c is small";
@@ -1133,10 +1146,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       P.x.log = false; P.x.label = "$x$"; P.setX(0, 1).setY(0, 1); P.x.hidden = true; P.y.hidden = true;
       P.begin(); P.x.hidden = false; P.y.hidden = false;
       var r = P.r;
-      K.text(ctx, cur && ref && ref.ok ? "No layer thinner than a tenth of the interval at this ε." : "No reference yet.", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2,
-        { align: "center", color: pal.faint, size: 12.5 });
+      var msg = badMsg ? "Needs valid formulas." : !ref || !ref.ok ? "No reference for this problem." : "No layer thinner than a tenth of the interval at this ε.";
+      K.text(ctx, msg, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, { align: "center", color: pal.faint, size: 12.5 });
       K.$("#layer-title").textContent = "The layer, magnified";
-      P.cv.setAttribute("aria-label", "No thin layer at this value of epsilon.");
+      P.cv.setAttribute("aria-label", msg);
       return;
     }
     var v = layerView(L), n = 320, ss = new Float64Array(n + 1), xs = new Float64Array(n + 1), i;
@@ -1144,7 +1157,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var ys = refEval(ref, xs), mm = num.minmax(ys);
     /* the scheme's nodes in the window, with one more on each side */
     var ns = [], ny = [], inWin = [], x = cur.x;
-    for (i = 0; i < x.length; i++) {
+    for (i = 0; cur.Y && i < x.length; i++) {
       var si = v.toS(x[i]);
       if (v.log && !(si > 0)) continue;
       inWin.push({ s: si, y: cur.Y[i], inside: si >= v.lo && si <= v.hi });
@@ -1174,6 +1187,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   function drawConv(P, ctx) {
     var pal = P.pal, s = pal.series, c = extra.conv, stale = !c || extra.convKey !== convKey() || !cur;
     P.x.ticks = [16, 64, 256, 1024, 4096]; P.x.fmt = function (v) { return String(v); };
+    if (untrusted() || badMsg) {
+      P.setX(11, 9000).setY(1e-6, 1); P.begin(); P.grid(); P.axes();
+      K.text(ctx, badMsg ? "Needs valid formulas." : "No trustworthy reference to measure against.", (P.r.x0 + P.r.x1) / 2, (P.r.y0 + P.r.y1) / 2, { align: "center", color: pal.faint, size: 12.5 });
+      K.$("#conv-sub").textContent = "";
+      P.cv.setAttribute("aria-label", "No convergence study: " + (badMsg ? "a formula is not valid." : "the reference cannot be trusted for this problem."));
+      return;
+    }
     var all = [];
     if (c) c.curves.forEach(function (cv) { cv.err.forEach(function (e) { if (e > 0 && isFinite(e)) all.push(e); }); });
     if (cur && cur.err > 0) all.push(cur.err);
@@ -1222,7 +1242,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     K.ui.legend("#leg-sol", [{ label: NAMES[st.scheme], color: s[1] }, { label: "reference", color: p.ink, kind: "band" }, { label: "mesh nodes", color: p.ink, kind: "tick" }]);
     var tick = K.$("#leg-sol i.tick");
     if (tick) tick.style.cssText += ";width:0;height:.7rem;border:0;border-left:1.5px solid currentColor;opacity:.6;margin:0 .3rem";
-    var c = extra.conv, items = [];
+    var c = untrusted() || badMsg ? null : extra.conv, items = [];
     if (c) c.curves.forEach(function (cv, k) {
       var sl = cv.slope;
       items.push({ label: MESH[cv.real] + (k === 0 ? " (this mesh)" : "") + (isFinite(sl) ? ", slope " + K.minus(sl.toFixed(2)) : ", at rounding"), color: k === 0 ? s[1] : s[2], kind: "pt" });
