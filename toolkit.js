@@ -2091,6 +2091,16 @@
       var v = new URLSearchParams(location.search).get("embed");
       if (v !== "0" && v !== "false") document.documentElement.classList.add("embed");
     }
+    if (document.documentElement.classList.contains("embed")) {
+      /* the bar is hidden in the embed view: keep its light/dark switch, under the tool */
+      var sw = document.querySelector(".bar .theme"), tool = document.querySelector(".k-tool");
+      if (sw && tool) {
+        var row = document.createElement("div");
+        row.className = "k-embedfoot";
+        row.appendChild(sw);
+        tool.parentNode.insertBefore(row, tool.nextSibling);
+      }
+    }
     initCite();
     K.$$("[data-feedback]").forEach(function (b) { b.addEventListener("click", function (e) { e.preventDefault(); openFeedback(); }); });
     initTracking();

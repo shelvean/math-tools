@@ -131,7 +131,8 @@ are fine because there is one box per page); its BibTeX key is
 
 The page needs no code for the theme switch, the citation tabs, the feedback
 dialog (any element with `data-feedback`), or the embed view (`?embed=1` hides
-everything but the tool): `site.js` and `toolkit.js` wire them.
+everything but the tool, and moves the light/dark switch from the bar to a row
+under it): `site.js` and `toolkit.js` wire them.
 
 ### The panel
 
