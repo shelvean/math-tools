@@ -335,7 +335,7 @@ K.ui.check("#ck-err", K.ui.agree(rel, 0.01), K.fmt(err, 2),
 | `K.debounce(fn, ms)` | `fn` runs `ms` after the last call |
 | `K.raf(fn)` | `fn` runs once on the next animation frame, however often it is asked for |
 | `K.fmt(v, sig = 3, {trim, sciBelow = -4, sciAbove = 6})` | a number for reading: `sig` significant figures, a true minus, `×10ⁿ` outside the range; `trim` drops trailing zeros; `—` for NaN, `∞` for infinities |
-| `K.fixed(v, d)`, `K.pct(v, d = 1)` | fixed decimals; a percentage of a fraction |
+| `K.fixed(v, d)`, `K.pct(v, d = 1)` | fixed decimals; a percentage of a fraction (a nonzero value too small for `d` decimals keeps one significant digit, e.g. `0.0004%`) |
 | `K.sup(n)`, `K.minus(s)` | superscript digits; a true minus sign |
 | `K.pal()` | the palette of the current theme: `ink muted faint rule bg wash plate grid axis accent link good warn bad focus`, `series` (6 colors), `dark`, `font`. Cached until the theme changes |
 | `K.alpha(color, a)` | a color with opacity |

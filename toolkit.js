@@ -58,7 +58,19 @@
     return minus(s);
   };
   K.fixed = function (v, d) { return isFinite(v) ? minus(v.toFixed(d)) : K.fmt(v); };
-  K.pct = function (v, d) { return isFinite(v) ? minus((100 * v).toFixed(d == null ? 1 : d)) + "%" : "—"; };
+  /* a percentage with d decimals (default 1); a nonzero value too small for d
+     decimals keeps one significant digit, so it never reads as zero */
+  K.pct = function (v, d) {
+    if (!isFinite(v)) return "—";
+    var p = 100 * v, a = Math.abs(p), s;
+    d = d == null ? 1 : d;
+    if (a > 0 && a < 0.5 * Math.pow(10, -d)) {
+      if (a < 1e-6) return K.fmt(p, 1) + "%";
+      s = p.toFixed(Math.floor(-Math.log10(a)) + 1).replace(/(\.\d*?[1-9])0+$/, "$1");
+      return minus(s) + "%";
+    }
+    return minus(p.toFixed(d)) + "%";
+  };
 
   /* =====================================================================
      Theme and palette
