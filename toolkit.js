@@ -1180,8 +1180,9 @@
     return (upright ? "" : "italic ") + Math.round(sz * 1.12) + "px Georgia, 'Times New Roman', serif";
   }
   K.textWidth = function (ctx, str, size) {
-    var pal = K.pal(), w = 0;
+    var pal = K.pal(), w = 0, font = ctx.font; /* measuring leaves the context's font as it found it */
     richRuns(str).forEach(function (r) { ctx.font = richFont(r, size, pal); w += ctx.measureText(r.s).width + (r.m && !r.sh ? 0.5 : 0); });
+    ctx.font = font;
     return w;
   };
   /* draw rich text; align: "left" | "center" | "right"; baseline: "middle" | "alphabetic" | "top" | "bottom" */
@@ -1756,6 +1757,7 @@
         return false;
       }
       if (wrapEl) wrapEl.classList.remove("is-bad");
+      if (errEl) errEl.textContent = "";
       input.removeAttribute("aria-invalid");
       cur = r;
       var plain = r.tree && (r.tree.k === "num" || (r.tree.k === "neg" && r.tree.a.k === "num"));
@@ -1845,7 +1847,8 @@
     }
     input.addEventListener("change", read);
     input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); read(); } });
-    return { el: input, get value() { return last; }, set value(v) { input.value = String(v); last = +v; if (box) box.classList.remove("is-bad"); } };
+    /* the setter takes a number or an expression such as "10/eps", like typing it */
+    return { el: input, get value() { return last; }, set value(v) { input.value = String(v); var x = K.expr.value(input.value, o.params); if (isFinite(x)) last = x; if (box) box.classList.remove("is-bad"); } };
   };
 
   /* a switch: <label class="k-switch">Text <input type="checkbox"></label> */
