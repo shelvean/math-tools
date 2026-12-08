@@ -127,7 +127,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       </section>
     </div>
 
-    <aside class="k-panel" aria-label="Controls">
+    <aside class="k-panel" aria-label="Controls" style="min-width:0">
       <div class="k-group">
         <p class="k-gtitle">Examples</p>
         <div class="k-chips" id="presets" aria-label="Examples">
@@ -209,6 +209,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       <p>A fixed end takes the value \(g\). At a free or absorbing end the scheme is also written at the end node, and the value at the ghost node beyond it comes from the end condition with centered differences: at \(x = 0\), \(U_{-1} = U_1 + 2\Delta x\,g\) for a free end, and \(\frac{U_0^{m+1} - U_0^{m-1}}{2\Delta t} - c\,\frac{U_1^m - U_{-1}^m}{2\Delta x} = g^m\) for an absorbing end. Removing the ghost, leapfrog’s absorbing end reads</p>
       \[ (1+\nu)\,U_0^{m+1} = 2(1-\nu^2)\,U_0^m + 2\nu^2 U_1^m - (1-\nu)\,U_0^{m-1} + 2\nu\,\Delta t\,g^m + \Delta t^2 f_0^m. \]
       <p>At \(\nu = 1\), with \(g = f = 0\), this is \(U_0^{m+1} = U_1^m\): the end hands each value straight out, as a wave leaving at speed \(c\) does. Both schemes are second order in \(\Delta x\) and \(\Delta t\). In tests on all nine pairs of end types, with moving ends and a force, the error fell by a factor of 4.0 each time \(N\) doubled.</p>
+      <p>The order check compares runs with \(N/2\) and \(N\) cells at the same \(\nu\). When the rate it measures is not near 2, it looks for the reason: corners or jumps in the data, or where the data meet an end condition; a time at which the errors happen to cancel, found by repeating the comparison at earlier times; or waves too short for \(N/2\) cells, judged from the sizes of the solution’s modes and the dispersion relation below. It turns amber when it finds one, and red only when it finds none and the rate is off by 0.8 or more.</p>
     </section>
     <section id="stability">
       <h2>Stability and dispersion</h2>
@@ -365,7 +366,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
      equation at its node; the ghost value beyond it comes from the centered
      end condition. Returns every k-th level, the discrete energy there,
      and the final level.
-     o.steps: run exactly that many steps and keep only the last level.
+     o.steps: run exactly that many steps and keep only the last level;
+     with o.keep = { every, lv: [] } also level i * every in lv[i].
      =================================================================== */
   function runScheme(pb, N, nu, scheme, o) {
     o = o || {};
@@ -475,6 +477,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     energy[0] = e1st;
     tmp = um; um = u; u = up; up = tmp;
     if (k === 1 && !o.steps) { U.set(u, N + 1); times[1] = dt; energy[1] = e1st; }
+    if (o.keep && o.keep.every === 1) o.keep.lv[1] = Float64Array.from(u);
     /* later levels */
     for (var step = 2; step <= nSteps; step++) {
       var tm = (step - 1) * dt, tp1 = step * dt, tm1 = (step - 2) * dt;
@@ -511,7 +514,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         if (fix1) up[N] = G1(tp1);
         tmp = Fm; Fm = F; F = Fp; Fp = tmp;
       }
-      if (o.steps) { tmp = um; um = u; u = up; up = tmp; continue; }
+      if (o.steps) {
+        if (o.keep && step % o.keep.every === 0) o.keep.lv[step / o.keep.every] = Float64Array.from(up);
+        tmp = um; um = u; u = up; up = tmp; continue;
+      }
       if (step % k === 0) {
         var m = step / k;
         U.set(up, m * (N + 1)); times[m] = tp1; energy[m] = energyOf(u, up);
@@ -832,7 +838,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     });
     var jumps = gibbs > 1e-12 * scale;
     var sr = { kind: kind, L: L, c: c, M: M, H: H, mu: mu, om: om, c0: c0, d0: d0, Rs: Rs, Pa: C.pa, Pb: C.pb, lp: lp,
-      G0: G0, G1: G1, trunc: trunc, rate: NaN, jumps: jumps ? gibbs : 0, scale: scale, dyn: null, cache: {}, keys: [], msProj: tP - t0, msInt: 0 };
+      G0: G0, G1: G1, amp: amp, trunc: trunc, rate: NaN, jumps: jumps ? gibbs : 0, scale: scale, dyn: null, cache: {}, keys: [], msProj: tP - t0, msInt: 0 };
     /* the modes the time-dependent part drives */
     if (dyn.length) {
       /* a mode is driven if the right side moves it by more than rounding */
@@ -1018,6 +1024,111 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var ga = sr.G0(t), gb = sr.G1(t);
     for (var j = 0; j < xs.length; j++) out[j] += ga * poly(sr.lp[0], xs[j]) + gb * poly(sr.lp[1], xs[j]);
     return out;
+  }
+
+  /* ===================================================================
+     Why a measured order departs from 2: corners where the data meet an
+     end, and waves too short for the grid with N/2 cells
+     =================================================================== */
+  /* omega / (c k) on a grid, for theta = k dx */
+  function phaseSpeed(nu, th, imp) {
+    if (!(th > 1e-9)) return 1;
+    var a = nu * Math.sin(th / 2);
+    if (imp) return 2 * Math.atan(a) / (nu * th);
+    return a <= 1 ? 2 * Math.asin(a) / (nu * th) : NaN;
+  }
+  /* first and second derivatives of f at a, from points on one side
+     (s = 1 to the right, -1 to the left): second-order stencils with
+     steps h and h/2, combined by Richardson extrapolation */
+  function sideDerivs(f, a, s, h) {
+    var d1 = function (hh) { return s * (-3 * f(a) + 4 * f(a + s * hh) - f(a + 2 * s * hh)) / (2 * hh); };
+    var d2 = function (hh) { return (2 * f(a) - 5 * f(a + s * hh) + 4 * f(a + 2 * s * hh) - f(a + 3 * s * hh)) / (hh * hh); };
+    return { d1: (4 * d1(h / 2) - d1(h)) / 3, d2: (4 * d2(h / 2) - d2(h)) / 3 };
+  }
+  /* Where the data and an end condition do not meet at t = 0, or where the
+     end condition jumps or turns a corner during the run, a jump, a corner
+     or a jump in curvature leaves the end, and the error falls more slowly
+     than dx^2. The conditions, for the derivative d/dn out of the string:
+       fixed      u = g:            u0 = g, v0 = g', c^2 u0'' + f = g''
+       free       du/dn = g:        du0/dn = g, dv0/dn = g'
+       absorbing  u_t + c du/dn = g: v0 + c du0/dn = g, c^2 u0'' + f + c dv0/dn = g'
+     A mismatch makes an error of about its jump J, s dx for a corner of
+     slope jump s, or k dx^2 for a jump k in curvature. Returns the first one
+     larger than tol as { side, what, why }, or null. */
+  function endMismatch(pb, T, dx, tol) {
+    var L = pb.L, c = pb.c, zero = function () { return 0; }, u0 = pb.u0, v0 = pb.v0 || zero, found = null;
+    var hx = 1e-4 * L, ht = 1e-4 * L / c;
+    pb.ends.some(function (e, i) {
+      var x0 = i ? L : 0, s = i ? -1 : 1, G = e.g || zero;
+      var U = sideDerivs(u0, x0, s, hx), V = sideDerivs(v0, x0, s, hx), Gd = e.g && e.dyn ? sideDerivs(G, 0, 1, ht) : { d1: 0, d2: 0 };
+      var un = -s * U.d1, vn = -s * V.d1, f0 = pb.f ? pb.f(x0, 0) : 0, g0 = G(0), a = u0(x0), v = v0(x0), c2 = c * c;
+      var at0 = " at t = 0", list;
+      /* [what, size, scale of its terms, factor to an error] */
+      if (e.type === "fixed") list = [
+        ["jump", Math.abs(a - g0), 1e-6 * Math.max(Math.abs(a), Math.abs(g0)), 1, "u(x, 0) does not meet the end condition" + at0],
+        ["corner", Math.abs(v - Gd.d1) / c, Math.abs(v) + Math.abs(Gd.d1), dx, "u_t(x, 0) does not meet the end condition" + at0],
+        ["curve", Math.abs(c2 * U.d2 + f0 - Gd.d2) / c2, (Math.abs(c2 * U.d2) + Math.abs(f0) + Math.abs(Gd.d2)) / c2, dx * dx, ""]];
+      else if (e.type === "free") list = [
+        ["corner", Math.abs(un - g0), Math.abs(un) + Math.abs(g0), dx, "the slope of u(x, 0) does not meet the end condition" + at0],
+        ["curve", Math.abs(vn - Gd.d1) / c, (Math.abs(vn) + Math.abs(Gd.d1)) / c, dx * dx, ""]];
+      else list = [
+        ["corner", Math.abs(v + c * un - g0) / (2 * c), (Math.abs(v) + Math.abs(c * un) + Math.abs(g0)) / (2 * c), dx, "the data do not meet the end condition" + at0],
+        ["curve", Math.abs(c2 * U.d2 + f0 + c * vn - Gd.d1) / (2 * c2), (Math.abs(c2 * U.d2) + Math.abs(f0) + Math.abs(c * vn) + Math.abs(Gd.d1)) / (2 * c2), dx * dx, ""]];
+      /* the end condition's own jumps and corners during the run */
+      if (e.g && e.dyn) {
+        var big = 0, q;
+        for (q = 0; q <= 64; q++) big = Math.max(big, Math.abs(G(T * q / 64)));
+        var dl = 1e-7 * T, w = e.type === "absorbing" ? 2 * c : 1;
+        num.jumps(G, 0, T, { n: 1500 }).forEach(function (t) {
+          var J = Math.abs(G(t + 1e-9 * T) - G(t - 1e-9 * T));
+          list.push([e.type === "fixed" ? "jump" : "corner", J / w, 1e-6 * big / w, e.type === "fixed" ? 1 : dx, "the condition jumps at t = " + K.fmt(t, 3, { trim: true })]);
+        });
+        kinks(G, T).forEach(function (t) {
+          if (t < 1e-3 * T || t > T * (1 - 1e-3)) return;
+          var S = Math.abs((G(t + dl) - G(t)) / dl - (G(t) - G(t - dl)) / dl) / (e.type === "free" ? c : e.type === "fixed" ? c : 2 * c2);
+          list.push([e.type === "fixed" ? "corner" : "curve", S, 1e-4 * big / T, e.type === "fixed" ? dx : dx * dx, "the condition turns a corner at t = " + K.fmt(t, 3, { trim: true })]);
+        });
+      }
+      list.some(function (m) {
+        if (!(m[1] * m[3] > tol && m[1] > 1e-5 * m[2])) return false;
+        found = { side: i ? "right" : "left", what: m[0], why: m[4] || "the data’s second derivatives do not meet the end condition" + at0 };
+        return true;
+      });
+      return !!found;
+    });
+    return found;
+  }
+  /* the sizes of the modes sin(n pi x / L) of u0 and of v0/(c mu), each less
+     the straight line through its end values: the waves in the data when
+     there is no series to say (an absorbing end) */
+  function dataModes(pb) {
+    var L = pb.L, M0 = 600, kind = { sin: true, d: 1 };
+    var nd = num.nodes(0, L, { panels: M0 / 2, order: 10, breaks: pb.ju.concat(pb.ku, pb.jv, pb.kv) }), Q = nd.x.length;
+    var u = new Float64Array(Q), v = new Float64Array(Q), ua = pb.u0(0), ub = pb.u0(L), va = pb.v0 ? pb.v0(0) : 0, vb = pb.v0 ? pb.v0(L) : 0, q, i;
+    for (q = 0; q < Q; q++) {
+      var r = nd.x[q] / L;
+      u[q] = pb.u0(nd.x[q]) - ua - (ub - ua) * r;
+      v[q] = pb.v0 ? pb.v0(nd.x[q]) - va - (vb - va) * r : 0;
+    }
+    var P = project(kind, L, M0, nd, [u, v]), amp = new Float64Array(M0), mu = new Float64Array(M0);
+    for (i = 0; i < M0; i++) { mu[i] = (i + 1) * PI / L; amp[i] = Math.abs(P[0][i]) + Math.abs(P[1][i]) / (pb.c * mu[i]); }
+    return { amp: amp, mu: mu };
+  }
+  /* The share of the error that the dispersion relation predicts for the
+     run with N/2 cells at time t that comes from waves it cannot follow:
+     k dx > 1 on its grid, or more than a radian behind by t. A mode of
+     size a whose phase lags by phi is off by 2a|sin(phi/2)|. */
+  function shortShare(modes, N, L, c, t, nu, imp) {
+    var dx2 = 2 * L / N, all = 0, short = 0;
+    for (var i = 0; i < modes.amp.length; i++) {
+      var a = modes.amp[i];
+      if (!(a > 0)) continue;
+      var th = modes.mu[i] * dx2, ps = th < PI ? phaseSpeed(nu, th, imp) : NaN, ph = c * t * modes.mu[i] * Math.abs(1 - ps);
+      var err = isFinite(ph) ? 2 * a * Math.sin(Math.min(ph, PI) / 2) : 2 * a;
+      all += err;
+      if (th > 1 || !(ph <= 1)) short += err;
+    }
+    return all > 0 ? short / all : 0;
   }
 
   /* ===================================================================
@@ -1275,12 +1386,6 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var b = 2 * s - 1;
     return b + Math.sqrt(b * b - 1);
   }
-  function phaseSpeed(nu, th, imp) {
-    if (!(th > 1e-9)) return 1;
-    var a = nu * Math.sin(th / 2);
-    if (imp) return 2 * Math.atan(a) / (nu * th);
-    return a <= 1 ? 2 * Math.asin(a) / (nu * th) : NaN;
-  }
   /* the discrete energy between two levels a = U^m and b = U^{m+1} */
   function discreteEnergy(a, b, N, dx, dt, c, imp) {
     var kin = 0, pot = 0, d, s, j;
@@ -1295,14 +1400,17 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var imp = run.scheme === "implicit", th = gridModes(pb, run.N), G = 1, worst = 0;
     th.forEach(function (t) { var g = growthAbs(run.nu, t, imp); if (g > G) G = g; worst = Math.max(worst, run.nu * Math.sin(t / 2)); });
     once.G = G; once.worst = worst;
-    /* order: a run on N/2 cells with the same nu and half the steps ends at the same time */
-    once.order = null;
+    /* order: a run on N/2 cells with the same nu and half the steps ends at
+       the same time; it keeps its levels at the stored times of this run
+       (every one when k is even, every other one when k is odd) */
+    once.order = null; once.cause = null;
     if (run.blow < 0 && haveRef()) {
-      var coarse = runScheme(pb, run.N / 2, run.nu, run.scheme, { steps: run.steps / 2 });
+      var keep = { every: run.k % 2 ? run.k : run.k / 2, lv: [] };
+      var coarse = runScheme(pb, run.N / 2, run.nu, run.scheme, { steps: run.steps / 2, keep: keep });
       var ex = refRow(run.rows, "n"), R = run.rows, N1 = run.N + 1, e1 = 0, e2 = 0, j;
       for (j = 0; j < N1; j++) e1 = Math.max(e1, Math.abs(run.U[R * N1 + j] - ex[j]));
       for (j = 0; j <= coarse.N; j++) e2 = Math.max(e2, Math.abs(coarse.last[j] - ex[2 * j]));
-      once.order = { e1: e1, e2: e2, p: Math.log(e2 / e1) / Math.LN2 };
+      once.order = { e1: e1, e2: e2, p: Math.log(e2 / e1) / Math.LN2, lv: keep.lv, fine: run.k % 2 ? 2 : 1 };
     }
     /* energy */
     once.energy = null;
@@ -1376,17 +1484,12 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     else if (o.e1 < 1e-9 * span && o.e2 < 1e-9 * span) check("#ck-order", "off", "—", "Both errors are at the level of rounding" +
       (!imp && Math.abs(run.nu - 1) < 1e-12 ? ": at ν = 1 leapfrog moves the data exactly one cell per step." : "."));
     else {
-      var state = Math.abs(o.p - 2) < 0.25 ? "ok" : Math.abs(o.p - 2) < 0.8 ? "warn" : "bad", why = ".";
-      var slow = state !== "ok", rough = roughData(0.05 * o.e1), sr0 = !useTz() && serUsable() ? ser.sr : null;
-      if (sr0 && sr0.trunc > 0.25 * o.e1) {
-        if (!slow) state = "warn";
-        why = ". " + (slow && rough ? "Corners or jumps in the data slow the approach, and the" : "The") + " series" +
-          (isFinite(sr0.trunc) ? "’ own error, up to about " + K.fmt(sr0.trunc, 1) + ", is not small next to these" : " converges too slowly here to serve as the reference") + "; choose Trefftz.";
-      } else if (slow) why = o.p > 2 ? ". Above 2: the coarse run may be too coarse, or errors of waves moving in opposite directions cancel at this time."
-        : rough ? ". Corners or jumps in the data slow the approach."
-        : ". Waves too short for N/2 cells or for the time step, or data that meet an end condition at a corner, slow the approach.";
+      /* a departure from 2 with a cause the page finds is a caution; red
+         means a large departure that nothing here explains */
+      var cz = once.cause || (once.cause = orderCause(o)), dev = Math.abs(o.p - 2);
+      var state = cz.kind === "ok" ? "ok" : cz.kind !== "none" || dev < 0.8 ? "warn" : "bad";
       check("#ck-order", state, K.fixed(o.p, 2),
-        "Error at t = " + K.fmt(run.tEnd, 3, { trim: true }) + ": " + K.fmt(o.e2, 2) + " with N/2, " + K.fmt(o.e1, 2) + " with N. Theory: 2" + why);
+        "Error at t = " + K.fmt(run.tEnd, 3, { trim: true }) + ": " + K.fmt(o.e2, 2) + " with N/2, " + K.fmt(o.e1, 2) + " with N. Theory: 2" + cz.why);
     }
     /* energy */
     var en = once.energy, what = K.$("#ck-energy .what");
@@ -1415,14 +1518,57 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       check("#ck-energy", "off", "—", info.law + " The check needs no force, fixed ends held still, free ends with g = 0, or absorbing ends with g = 0.");
     }
   }
-  /* jumps or corners inside the string, or a fixed end that starts away
-     from u0 (or a jump the series found) by more than tol */
-  function roughData(tol) {
-    if (pb.ju.length || pb.ku.length || pb.jv.length || pb.kv.length || pb.jf.length) return true;
-    if (ser.sr && ser.pk === problemKey && ser.sr.jumps > tol) return true;
-    return pb.ends.some(function (e, i) {
-      return e.type === "fixed" && Math.abs(pb.u0(i ? pb.L : 0) - (e.g ? e.g(0) : 0)) > tol;
-    });
+  /* Why the measured order departs from 2, as { kind, why }: the series is
+     not accurate enough to measure it ("ref"); corners or jumps in the data
+     or where the data meet an end ("rough"); a time at which the errors
+     happen to cancel ("time"); waves too short for N/2 cells ("short");
+     or nothing the page can find ("none"). Errors of 5% of the finer run's
+     count as large enough to matter. */
+  var EFFECT = { jump: "a jump", corner: "a corner", curve: "a jump in curvature" };
+  function orderCause(o) {
+    var sr0 = !useTz() && serUsable() ? ser.sr : null, srHere = ser.sr && ser.pk === problemKey ? ser.sr : null, tol = 0.05 * o.e1;
+    if (sr0 && sr0.trunc > 0.25 * o.e1) return { kind: "ref", why: ". The series" +
+      (isFinite(sr0.trunc) ? "’ own error, up to about " + K.fmt(sr0.trunc, 1) + ", is not small next to these" : " converges too slowly here to serve as the reference") + "; choose Trefftz." };
+    if (Math.abs(o.p - 2) < 0.25) return { kind: "ok", why: "." };
+    if (pb.ju.length || pb.ku.length || pb.jv.length || pb.kv.length || pb.jf.length) return { kind: "rough", why: ". Corners or jumps in the data slow the approach." };
+    var em = endMismatch(pb, run.tEnd, run.dx, tol);
+    if (em) return { kind: "rough", why: ". At the " + em.side + " end " + em.why + ", which leaves " + EFFECT[em.what] + " in the solution and slows the approach." };
+    if (srHere && srHere.jumps > tol) return { kind: "rough", why: ". The solution jumps, which slows the approach." };
+    var tc = timeCause(o);
+    if (tc) return { kind: "time", why: tc };
+    var sh = shortShare(modesOf(), run.N, pb.L, pb.c, run.tEnd, run.nu, run.scheme === "implicit");
+    if (sh >= 0.4) return { kind: "short", why: ". Waves too short for N/2 cells: on that grid, waves with kΔx > 1 or more than a radian behind by this time make up " +
+      K.pct(sh, 0) + " of the error the dispersion relation predicts." };
+    return { kind: "none", why: ". Not explained by corners or jumps in the solution, by waves too short for N/2 cells, or by this particular time." };
+  }
+  /* The same comparison at up to 12 stored times from a quarter of the run
+     on. If it is near 2 at most of them, and just before the end, while the
+     end departs from that by 0.4 or more, the errors cancel at this time. */
+  function timeCause(o) {
+    var lv = o.lv, f = o.fine, R = run.rows, N1 = run.N + 1, N2 = run.N / 2, span = view.span, idx = [], pv = [], near = 0, best = null, i, j;
+    for (i = 1; i < lv.length; i++) if (lv[i] && i * f < R && run.times[i * f] >= 0.25 * run.tEnd) idx.push(i);
+    var cnt = Math.min(12, idx.length);
+    for (var q = 0; q < cnt; q++) {
+      var ii = idx[Math.floor((q + 0.5) * idx.length / cnt)], m = ii * f, ex = refRow(m, "n"), e1 = 0, e2 = 0;
+      for (j = 0; j < N1; j++) e1 = Math.max(e1, Math.abs(run.U[m * N1 + j] - ex[j]));
+      for (j = 0; j <= N2; j++) e2 = Math.max(e2, Math.abs(lv[ii][j] - ex[2 * j]));
+      if (!(e1 > 1e-9 * span && e2 > 1e-9 * span)) continue;
+      var p = Math.log(e2 / e1) / Math.LN2;
+      pv.push(p);
+      if (Math.abs(p - 2) < 0.3) near++;
+      if (Math.abs(p - 2) < 0.25) best = { t: run.times[m], p: p };
+    }
+    if (pv.length < 4 || !best || near < 2 * pv.length / 3) return "";
+    var last = pv.slice(-4).sort(function (a, b) { return a - b; }), mid = 0.5 * (last[(last.length - 1) >> 1] + last[last.length >> 1]);
+    if (!(Math.abs(mid - 2) < 0.25 && Math.abs(o.p - mid) >= 0.4)) return "";
+    return ". At t = " + K.fmt(best.t, 3, { trim: true }) + " the same comparison gives " + K.fixed(best.p, 2) + ": at this time the errors partly cancel.";
+  }
+  /* the sizes of the solution's modes: the series' own, or the data's */
+  var dataModesKept = { pk: -1, m: null };
+  function modesOf() {
+    if (ser.sr && ser.pk === problemKey) return { amp: ser.sr.amp, mu: ser.sr.mu };
+    if (dataModesKept.pk !== problemKey) { dataModesKept.m = dataModes(pb); dataModesKept.pk = problemKey; }
+    return dataModesKept.m;
   }
   function maxErr(m) {
     var exact = refRow(m, "n"), N1 = run.N + 1, e = 0;
