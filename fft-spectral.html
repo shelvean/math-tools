@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>The FFT and Spectral Methods</title>
-<meta name="description" content="Sample any periodic function and take its FFT: aliasing, trigonometric interpolation, spectral derivatives against finite differences, and diffusion with drift on a ring solved spectrally and by Crank–Nicolson.">
+<meta name="description" content="Sample any periodic function and take its FFT: aliasing, trigonometric interpolation, spectral derivatives against finite differences, and drift and diffusion on a ring.">
 <meta name="keywords" content="fast Fourier transform, FFT, discrete Fourier transform, DFT, aliasing, Nyquist, trigonometric interpolation, zero-padding, spectral differentiation, spectral methods, Fourier spectral method, spectral accuracy, Gibbs phenomenon, Parseval identity, finite differences, Crank-Nicolson, advection-diffusion equation, periodic boundary conditions, interactive math tools">
 <meta name="author" content="Shelvean Kapita">
 <link rel="canonical" href="https://shelvean.github.io/math-tools/fft-spectral.html">
@@ -200,13 +200,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       \[ p(x) = \sum_{|k|\lt M/2} c_k\,e^{i\xi_k x} + c_{M/2}\cos(\xi_{M/2}\,x), \]
       <p>which passes through every sample. The Nyquist coefficient \(c_{M/2}\) belongs to the waves \(k = \pm M/2\), which agree on the grid; it is split evenly between them so that \(p\) is real. To draw \(p\), the tool places the coefficients in a longer array filled with zeros and transforms back (zero-padding), which evaluates \(p\) on a grid many times finer. Since \(p\) and \(f\) differ only through the waves at and above \(M/2\) and their aliases,</p>
       \[ \max_x\,|p(x) - f(x)| \le 2\sum_{|k|\ge M/2}|\hat c_k|, \]
-      <p>and the check <b>Interpolation error</b> tests this bound. For the default \(f = \cos\pi x/(2 + \sin\pi x)\) the error is \(1.7\times10^{-2}\), \(9.0\times10^{-5}\), \(2.4\times10^{-9}\) and \(9.6\times10^{-16}\) at \(M = 8, 16, 32, 64\). When \(f\) jumps, \(p\) overshoots beside the jump, the Gibbs phenomenon. In <b>Pulse train</b> the jumps fall on samples, which take the midpoint value ½, and the overshoot is about 3% of the jump; when a jump falls between samples it is nearer 9%. Errors are measured away from jumps and kinks: nodes within \(P/32\) of one (closer, if they crowd together) are left out of the error norms, and the error view shades those places.</p>
+      <p>and the check <b>Interpolation error</b> tests this bound. For the default \(f = \cos\pi x/(2 + \sin\pi x)\) the error is \(1.7\times10^{-2}\), \(9.0\times10^{-5}\) and \(2.4\times10^{-9}\) at \(M = 8, 16, 32\), and at \(M = 64\) it is down to rounding, about \(10^{-15}\). When \(f\) jumps, \(p\) overshoots beside the jump, the Gibbs phenomenon. In <b>Pulse train</b> the jumps fall on samples, which take the midpoint value ½, and the overshoot is about 3% of the jump; when a jump falls between samples it is about 14%, more than the 9% of the truncated Fourier series. Errors are measured away from jumps and kinks: points within \(P/32\) of one (closer, if they crowd together) are left out of the error norms, and the error view shades those places.</p>
     </section>
     <section id="derivative">
       <h2>Spectral differentiation and why it converges so fast</h2>
       <p>Differentiating \(p\) multiplies each coefficient by \(i\xi_k\):</p>
       \[ p'(x_j) = \sum_{|k|\lt M/2} i\xi_k\,c_k\,e^{i\xi_k x_j}. \]
-      <p>The Nyquist term is dropped: its wave \(\cos(\xi_{M/2}x)\) has zero slope at every node, and the factor \(i\xi_{M/2}\) on its own would make the derivative complex. Centered differences use only near neighbours,</p>
+      <p>The Nyquist term is dropped: its wave \(\cos(\xi_{M/2}x)\) has zero slope at every node, and the factor \(i\xi_{M/2}\) on its own would make the derivative complex. Centered differences use only near neighbors,</p>
       \[ \frac{f_{j+1} - f_{j-1}}{2h} = f'(x_j) + \frac{h^2}{6}f'''(x_j) + \dots, \qquad \frac{-f_{j+2} + 8f_{j+1} - 8f_{j-1} + f_{j-2}}{12h} = f'(x_j) - \frac{h^4}{30}f^{(5)}(x_j) + \dots, \]
       <p>with \(h = P/M\), so their errors fall like \(M^{-2}\) and \(M^{-4}\). The spectral derivative is the limit of centered differences of ever higher order: it uses all \(M\) samples, and its error is set by the waves it cannot see, roughly \(\sum_{|k|\ge M/2}|\xi_k\,\hat c_k|\). When the coefficients fall like \(e^{-\rho|k|}\), so does the error, now in \(M/2\): each extra sample adds a fixed number of correct digits. For the default function \(\rho = 1.317\), and the spectral derivative’s error is \(2.2\times10^{-1}\), \(2.3\times10^{-3}\), \(1.2\times10^{-7}\) and \(3.1\times10^{-14}\) at \(M = 8, 16, 32, 64\), while fourth-order differences reach \(6.4\times10^{-3}\) at \(M = 32\). Past \(M = 64\) rounding takes over, and the error creeps up to about \(10^{-12}\) at \(M = 2048\), because \(\xi_k\) magnifies the rounding errors of the coefficients.</p>
       <p>Every comparison uses the exact derivative of the formula as typed, found by automatic differentiation: the rules of calculus are applied to the formula’s parts as it is evaluated. It is exact up to rounding, with a relative error below \(10^{-15}\) in tests, and a kink shows up in it as a jump, which is how kinks are found. Richardson-extrapolated difference quotients, the usual alternative, are good to about \(10^{-12}\) and smooth a kink over.</p>
@@ -225,7 +225,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       <p>Diffusion damps wave \(k\) at the rate \(\kappa\xi_k^2\), so short waves die first, and the drift turns its phase, which carries the whole profile to the right at speed \(a\). The spectral solution applies this factor to the \(M\) coefficients and transforms back, at any \(t\), with no time steps; its only error is the aliasing in the starting samples. The exact solution is the same formula applied to the \(2^{14}\) coefficients of \(f\), or \(f(x - at)\) itself when \(\kappa = 0\).</p>
       <p>Crank–Nicolson solves the same problem on the same points, with centered differences in space and the trapezoid rule in time,</p>
       \[ \Bigl(I - \tfrac{\Delta t}{2}L\Bigr)U^{n+1} = \Bigl(I + \tfrac{\Delta t}{2}L\Bigr)U^n, \qquad (LU)_j = \kappa\,\frac{U_{j+1} - 2U_j + U_{j-1}}{h^2} - a\,\frac{U_{j+1} - U_{j-1}}{2h}, \]
-      <p>a periodic tridiagonal system at every step. The step is chosen so that the significant waves move or decay little in one step, \(\Delta t = \tfrac12 h/(|a| + \kappa\,\xi_{\mathrm{eff}})\), where \(\xi_{\mathrm{eff}}\) belongs to the shortest wave whose coefficient is at least \(10^{-3}\) of the largest, and so that \(|a|\,\Delta t/h \le 2\). The error is second order in \(h\) and \(\Delta t\). In <b>Drift and spread</b> it is 5.2%, 1.3%, 0.32% and 0.08% of the range of \(u\) at \(M = 64, 128, 256, 512\), a quarter each time, while the spectral solution is exact to \(10^{-16}\) from \(M = 64\) on. Both methods keep the mean \(c_0\). The longest wave present, usually \(k = 1\) with \(\xi_1 = 2\pi/P\), decays most slowly, like \(e^{-\kappa\xi_1^2 t}\), so it sets how the profile spreads at late times; the check on it holds at every time, not only late ones.</p>
+      <p>a periodic tridiagonal system at every step. The step is chosen so that the significant waves move or decay little in one step, \(\Delta t = \tfrac12 h/(|a| + \kappa\,\xi_{\mathrm{eff}})\), where \(\xi_{\mathrm{eff}}\) belongs to the shortest wave whose coefficient is at least \(10^{-3}\) of the largest, and so that \(|a|\,\Delta t/h \le 2\). The error is second order in \(h\) and \(\Delta t\). In <b>Drift and spread</b> at \(t = 2\) it is 1.4%, 0.35%, 0.088% and 0.022% of the range of \(u\) at \(M = 64, 128, 256, 512\), a quarter each time, while the spectral solution is exact to \(10^{-16}\) from \(M = 64\) on.</p>
+      <p>Crank–Nicolson, too, treats each wave on its own. The differences turn \(-\kappa\xi_k^2 - ia\xi_k\) into \(\lambda_k\), and each step multiplies wave \(k\) by \(G_k\):</p>
+      \[ \lambda_k = -\frac{4\kappa}{h^2}\sin^2\frac{\xi_k h}{2} - \frac{ia}{h}\sin\xi_k h, \qquad G_k = \frac{1 + \frac12\lambda_k\,\Delta t}{1 - \frac12\lambda_k\,\Delta t}. \]
+      <p>The check uses this to split the gap into a part from \(x\) and a part from \(t\), and to predict the gap itself, which the run matches to rounding; here nearly all of it comes from \(x\). Both methods keep the mean \(c_0\). The longest wave present, usually \(k = 1\) with \(\xi_1 = 2\pi/P\), decays most slowly, like \(e^{-\kappa\xi_1^2 t}\), so it sets how the profile spreads at late times; the check on it holds at every time, not only late ones.</p>
     </section>
     <section id="parseval">
       <h2>Parseval</h2>
@@ -535,12 +538,12 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     for (j = 0; j < nd.x.length; j++) { var fv = f(nd.x[j]); msq += nd.w[j] * fv * fv; }
     var pr = { f: f, ad: ad, P: Pp, vf: vf, df: df, cf: cf, mag: mag, sing: sing, delta: delta, excl: excl,
       fmax: fmax, dmax: dmax, msq: msq / Pp };
-    pr.spec = analyse(pr);
+    pr.spec = analyze(pr);
     return pr;
   }
 
   /* how fast the coefficients of f fall */
-  function analyse(pr) {
+  function analyze(pr) {
     var mag = pr.mag, KH = MF / 2, k, top = 0, kTop = -1, fmax = pr.fmax || 1;
     for (k = 1; k <= KH; k++) if (mag[k] > top) { top = mag[k]; kTop = k; }
     var res = { kTop: kTop, top: top, constant: !(top > 1e-12 * fmax) };
@@ -749,11 +752,11 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var Fm = K.clamp(cur.M, 256, 512), plan = evolvePlan(cur.c, cur.M, pr.P, st.kap, st.a, st.T);
     ev = { M: cur.M, Fm: Fm, times: times, U: evolveRows(cur.c, pr.P, st.kap, st.a, times, Fm), plan: plan,
       kap: st.kap, a: st.a, T: st.T, W: null, pending: false, version: runVersion, exact: {} };
-    view = ranges();
     if (!plan.skip) {
       if (plan.work <= SYNC) finishCN(ev);
       else { ev.pending = true; cnLater(); }
     }
+    view = ranges();
     st.row = Math.min(st.row, ROWS);
     renderAll();
   }
@@ -761,6 +764,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (!ev || !ev.pending) return;
     finishCN(ev);
     ev.pending = false;
+    view = ranges();
     renderAll();
   }, 250);
   function finishCN(e) {
@@ -794,7 +798,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   }
   function cnRow(m) { return ev.W ? ev.W.subarray(m * ev.M, (m + 1) * ev.M) : null; }
 
-  /* value ranges, fixed while M, the task and the run stay the same */
+  /* value ranges, fixed while M, the task and the run stay the same; the
+     y range takes in Crank–Nicolson too, the colors only the spectral solution */
   function ranges() {
     var lo = Infinity, hi = -Infinity, j, out = {};
     function take(v, skip) { for (var i = 0; i < v.length; i++) if ((!skip || !skip(i)) && isFinite(v[i])) { if (v[i] < lo) lo = v[i]; if (v[i] > hi) hi = v[i]; } }
@@ -805,7 +810,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     } else {
       take(pr.vf);
       if (st.task === "interp") take(cur.ip.p);
-      else take(ev.U);
+      else { take(ev.U); if (ev.W) take(ev.W); }
     }
     if (!(hi > lo)) { var c = isFinite(lo) ? lo : 0, w = Math.max(1, Math.abs(c)) * 0.5; lo = c - w; hi = c + w; }
     var span = hi - lo;
@@ -888,8 +893,9 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var nums = "Fourth order " + f2(r.e4) + ", second order " + f2(r.e2) + ".";
     if (r.es <= 30 * floorD(r.M) && r.e4 <= 30 * floorD(r.M)) { K.ui.check("#ck-fd", "off", f2(r.es), nums + " All three are at rounding level."); return; }
     if (sp.smooth || sp.constant) {
-      if (r.es < r.e4) K.ui.check("#ck-fd", "ok", f2(r.es), nums + " The spectral derivative is " + K.fmt(ratio, 2, { sciAbove: 3 }) + " times more accurate than fourth-order differences.");
-      else K.ui.check("#ck-fd", "warn", f2(r.es), nums + " At M = " + r.M + " the samples do not yet resolve f: its coefficients are still " + f2(pr.mag[r.M >> 1]) + " at k = M/2.");
+      if (!sp.constant && r.es > 0.1 * pr.dmax) K.ui.check("#ck-fd", "warn", f2(r.es), nums + " At M = " + r.M + " the samples do not resolve f yet: it has waves up to k = " + sp.kLast + ", beyond M/2 = " + (r.M >> 1) + ", so no method on these points can be accurate.");
+      else if (r.es < r.e4) K.ui.check("#ck-fd", "ok", f2(r.es), nums + " The spectral derivative is " + K.fmt(ratio, 2, { sciAbove: 3 }) + " times more accurate than fourth-order differences.");
+      else K.ui.check("#ck-fd", "warn", f2(r.es), nums + " At M = " + r.M + " the samples only just resolve f: its waves from M/2 up still add up to " + f2(tail(pr, r.M)) + ".");
       return;
     }
     if (r.e4 <= r.es) K.ui.check("#ck-fd", "ok", f2(r.es), nums + " Here differences win: f is not smooth, which costs the spectral derivative accuracy everywhere, while differences only feel it nearby.");
@@ -913,7 +919,9 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     K.ui.check("#ck-order", ok ? "ok" : "warn", txt,
       "Slopes of log error against log M for " + names[0] + " and " + names[1] + " " + (interp ? "interpolation" : "differences") + ", fitted over M = " + fit.from + " to " + fit.to + away + ". Predicted −2 and −4." +
       (a.exact || b.exact ? " Exact means exact from M = " + (a.exact ? a.from : b.from) + " on, as f is a polynomial of low degree between its singular points." : "") +
-      (ok ? "" : " f is not smooth enough between its singular points for the full order, or the fit still feels them."));
+      (ok ? "" : (pr.spec.smooth || pr.spec.band) && fit.to < 16 * pr.spec.kTop
+        ? " f is not resolved yet: its strongest wave, k = " + pr.spec.kTop + ", has only " + K.fmt(fit.to / pr.spec.kTop, 2) + " points per wavelength at M = " + fit.to + "."
+        : pr.sing.length ? " f is not smooth enough between its singular points for the full order, or the fit still feels them." : " f is not smooth enough for the full order."));
   }
   function checkConv() {
     var interp = st.task === "interp", sp = pr.spec;
@@ -976,9 +984,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (m === 0) { K.ui.check("#ck-spread", "off", "1", "At t = 0 nothing has decayed. The longest wave is " + name + "."); return; }
     if (pred < 1e-12) { K.ui.check("#ck-spread", "off", "—", "The longest wave, " + name + ", has decayed below rounding (factor " + f2(pred) + ")."); return; }
     var C = dftReal(cnRow(m)), ratio = Math.hypot(C.re[kmin], C.im[kmin]) / Math.hypot(c.re[kmin], c.im[kmin]);
-    var rel = Math.abs(ratio - pred) / pred;
-    K.ui.check("#ck-spread", K.ui.agree(rel, 0.01), K.fmt(ratio, 5),
-      "|c_" + kmin + "(t)|/|c_" + kmin + "(0)| in the scheme, for the longest wave " + name + ". Exact factor e^(−κξ²t) = " + K.fmt(pred, 5) + (ev.a !== 0 ? "; the drift only turns its phase." : "."));
+    var rel = Math.abs(ratio - pred) / pred, state = K.ui.agree(rel, 0.01), W = cnWave(kmin, {}), own = Math.pow(Math.hypot(W.gr, W.gi), m * ev.plan.per);
+    K.ui.check("#ck-spread", state, K.fmt(ratio, 5),
+      "|c_" + kmin + "(t)|/|c_" + kmin + "(0)| in the scheme, for the longest wave " + name + ". Exact factor exp(−κξ²t) = " + K.fmt(pred, 5) + (ev.a !== 0 ? "; the drift only turns its phase." : ".") +
+      (state === "ok" ? "" : " The scheme's own factor |G|ⁿ = " + K.fmt(own, 5) + " accounts for the gap: it damps this wave too " + (ratio > pred ? "little" : "much") + ", and more samples shrink the difference."));
   }
   function checkCN() {
     var m = st.row, p = ev.plan, steps = "Δt = " + K.fmt(p.dt, 3) + " (" + p.steps.toLocaleString("en-US") + " steps), aΔt/h = " + K.fixed(p.courant, 2) + ", κΔt/h² = " + K.fmt(p.rnum, 2) + ".";
@@ -993,30 +1002,34 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       var gap = w[j] - sp.nodes[j];
       e = Math.max(e, Math.abs(gap)); res = Math.max(res, Math.abs(gap - parts.x[j] - parts.t[j]));
     }
-    var rel = e / view.span;
+    var rel = e / view.span, gx = num.maxAbs(parts.x), gt = num.maxAbs(parts.t);
     K.ui.check("#ck-cn", K.ui.agree(rel, 0.01), f2(e), K.pct(rel, rel < 0.001 ? 3 : 2) + " of the range of u. " + steps + spec +
-      " Split wave by wave, the centered differences in x make " + f2(num.maxAbs(parts.x)) + " of the gap and the time step " + f2(num.maxAbs(parts.t)) +
-      "; the two add up to the gap within " + f2(res) + ".");
+      (gx > 0 || gt > 0 ? " Split wave by wave, the centered differences in x make " + f2(gx) + " of the gap and the time step " + f2(gt) +
+      "; the two add up to the gap within " + f2(res) + "." : ""));
   }
   /* Crank–Nicolson treats each wave on its own: the centered differences turn
      −κξ² − iaξ into λ = −(4κ/h²)sin²(ξh/2) − i(a/h)sin(ξh), and each step
      multiplies by G = (1 + λΔt/2)/(1 − λΔt/2). At the nodes, the part of the gap
      from x is the sum of c_k(e^{λt} − e^{−κξ²t − iaξt}), the part from t that of
      c_k(G^n − e^{λt}). */
+  function cnWave(k, out) {
+    var p = ev.plan, h = p.h, hd = 0.5 * p.dt, th = 2 * PI * k / pr.P * h, s = Math.sin(th / 2);
+    var lr = -4 * ev.kap / (h * h) * s * s, li = -ev.a / h * Math.sin(th);
+    var nr = 1 + hd * lr, ni = hd * li, dr = 1 - hd * lr, di = -hd * li, dd = dr * dr + di * di;
+    out.lr = lr; out.li = li; out.gr = (nr * dr + ni * di) / dd; out.gi = (ni * dr - nr * di) / dd;
+    return out;
+  }
   function cnParts(m) {
-    var p = ev.plan, h = p.h, n = m * p.per, t = ev.times[m], kap = ev.kap, a = ev.a, Pp = pr.P, hd = 0.5 * p.dt, lr = 0, li = 0;
-    function lam(k) { var th = 2 * PI * k / Pp * h, s = Math.sin(th / 2); lr = -4 * kap / (h * h) * s * s; li = -a / h * Math.sin(th); }
+    var n = m * ev.plan.per, t = ev.times[m], kap = ev.kap, a = ev.a, Pp = pr.P, W = {};
     var px = synth(cur.c, ev.M, function (k, mm) {
       var xi = 2 * PI * k / Pp, de = Math.exp(-kap * xi * xi * t), pe = -a * xi * t;
-      lam(k);
-      var ds = Math.exp(lr * t), ps = li * t;
+      cnWave(k, W);
+      var ds = Math.exp(W.lr * t), ps = W.li * t;
       mm[0] = ds * Math.cos(ps) - de * Math.cos(pe); mm[1] = ds * Math.sin(ps) - de * Math.sin(pe);
     });
     var pt = synth(cur.c, ev.M, function (k, mm) {
-      lam(k);
-      var nr = 1 + hd * lr, ni = hd * li, dr = 1 - hd * lr, di = -hd * li, dd = dr * dr + di * di;
-      var gr = (nr * dr + ni * di) / dd, gi = (ni * dr - nr * di) / dd, mg = Math.pow(Math.hypot(gr, gi), n), ag = n * Math.atan2(gi, gr);
-      var ds = Math.exp(lr * t), ps = li * t;
+      cnWave(k, W);
+      var mg = Math.pow(Math.hypot(W.gr, W.gi), n), ag = n * Math.atan2(W.gi, W.gr), ds = Math.exp(W.lr * t), ps = W.li * t;
       mm[0] = mg * Math.cos(ag) - ds * Math.cos(ps); mm[1] = mg * Math.sin(ag) - ds * Math.sin(ps);
     });
     return { x: px, t: pt };
@@ -1467,7 +1480,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (st.task === "evolve" && ev) {
       var p = ev.plan;
       if (p.skip) showFlag("warn", "Crank–Nicolson is not run: keeping aΔt/h ≤ 2 up to t = " + xs(ev.T) + " would take more than " + CAP / 1e6 + " million node updates. Lower M or t.");
-      else if (p.capped) showFlag("warn", "Crank–Nicolson takes " + p.steps.toLocaleString("en-US") + " steps, the most allowed here; a smaller step would be more accurate.");
+      else if (p.capped) showFlag("warn", "Crank–Nicolson is held to " + p.steps.toLocaleString("en-US") + " steps (" + CAP / 1e6 + " million node updates), so its time step is longer than the tool would choose.");
       else showFlag("", "");
     } else showFlag("", "");
   }
@@ -1480,7 +1493,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (J.length) parts.push(J.length > 6 ? "jumps at " + J.length + " places" : "jumps at x = " + list(J));
     if (Kk.length) parts.push(Kk.length > 6 ? "kinks at " + Kk.length + " places" : "kinks at x = " + list(Kk));
     el.hidden = false;
-    el.textContent = "f has " + parts.join(" and ") + ". Errors leave out nodes within " + xs(pr.delta) + (pr.delta === pr.P / 32 ? " (P/32)" : "") + " of them.";
+    el.textContent = "f has " + parts.join(" and ") + ". Errors leave out points within " + xs(pr.delta) + (pr.delta === pr.P / 32 ? " (P/32)" : "") + " of them.";
   }
   function stats() {
     if (!pr || !cur) { ["#s-M", "#s-peak", "#s-energy", "#s-err", "#s-decay", "#s-dt"].forEach(function (s) { K.$(s).textContent = "—"; }); return; }
