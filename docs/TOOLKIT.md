@@ -402,7 +402,7 @@ All run under Node as well.
 | `besselJ(n, x)`, `besselJp(n, x)`, `besselZeros(n, count)` | Bessel functions of integer order to full precision, their derivative, their positive zeros |
 | `erf(x)` | the error function |
 | `eigSymTridiag(d, e)` | all eigenvalues of a symmetric tridiagonal matrix, increasing |
-| `tridiagEigvec(d, e, lam)` | the unit eigenvector for one of them (inverse iteration) |
+| `tridiagEigvec(d, e, lam, against)` | the unit eigenvector for one of them, by inverse iteration with a pivoted solve; for a cluster of close eigenvalues pass the vectors already found as `against` and each iterate is kept orthogonal to them |
 | `fitLine(x, y)` | least squares `{slope, intercept, r2}`, for log-log slopes |
 
 A generalized symmetric problem `K v = λ M v` with a diagonal (lumped) `M` is

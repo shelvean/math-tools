@@ -1087,23 +1087,59 @@
     return Array.prototype.slice.call(d).sort(function (a, b) { return a - b; });
   };
   /* the eigenvector for an eigenvalue lam of the same matrix, by inverse
-     iteration; normalized to unit length, largest entry positive */
-  num.tridiagEigvec = function (d, e, lam) {
-    var n = d.length, a = new Float64Array(n), b = new Float64Array(n), c = new Float64Array(n);
-    var scale = 0;
-    for (var i = 0; i < n; i++) scale = Math.max(scale, Math.abs(d[i]) + (i ? Math.abs(e[i - 1]) : 0) + (i < n - 1 ? Math.abs(e[i]) : 0));
-    var shift = lam + 1e-11 * (scale || 1), x = new Float64Array(n);
-    for (var tries = 0; tries < 4; tries++) {
-      for (i = 0; i < n; i++) { b[i] = d[i] - shift; a[i] = i ? e[i - 1] : 0; c[i] = i < n - 1 ? e[i] : 0; x[i] = 1 + 0.37 * Math.sin(1.7 * i + 0.3); }
-      var good = true;
-      for (var it = 0; it < 3; it++) {
-        x = num.thomas(a, b, c, x);
-        var nr = Math.sqrt(dot(x, x));
-        if (!isFinite(nr) || nr === 0) { good = false; break; }
-        for (i = 0; i < n; i++) x[i] /= nr;
+     iteration; normalized to unit length, largest entry positive. The shifted
+     matrix is factored with partial pivoting (as LAPACK's dgttrf), which keeps
+     the solve accurate when it is nearly singular, as it is meant to be. For a
+     cluster of close eigenvalues pass the vectors already found as against:
+     each iterate is made orthogonal to them. */
+  num.tridiagEigvec = function (d, e, lam, against) {
+    var n = d.length, i, scale = 0;
+    if (n === 1) return Float64Array.of(1);
+    for (i = 0; i < n; i++) scale = Math.max(scale, Math.abs(d[i]) + (i ? Math.abs(e[i - 1]) : 0) + (i < n - 1 ? Math.abs(e[i]) : 0));
+    scale = scale || 1;
+    var dl = new Float64Array(n - 1), dd = new Float64Array(n), du = new Float64Array(n - 1), du2 = new Float64Array(n), piv = new Uint8Array(n - 1);
+    for (i = 0; i < n; i++) dd[i] = d[i] - lam;
+    for (i = 0; i < n - 1; i++) { dl[i] = e[i]; du[i] = e[i]; }
+    for (i = 0; i < n - 1; i++) {
+      var f, t;
+      if (Math.abs(dd[i]) >= Math.abs(dl[i])) {
+        if (dd[i] !== 0) { f = dl[i] / dd[i]; dl[i] = f; dd[i + 1] -= f * du[i]; }
+      } else {
+        f = dd[i] / dl[i]; dd[i] = dl[i]; dl[i] = f;
+        t = du[i]; du[i] = dd[i + 1]; dd[i + 1] = t - f * dd[i + 1];
+        if (i < n - 2) { du2[i] = du[i + 1]; du[i + 1] = -f * du[i + 1]; }
+        piv[i] = 1;
       }
-      if (good) break;
-      shift = lam + (tries + 2) * 1e-9 * (scale || 1);
+    }
+    /* a pivot that vanishes is replaced by a tiny one, so the solve returns a
+       huge multiple of the eigenvector instead of dividing by zero */
+    var tiny = 2.2e-16 * scale;
+    for (i = 0; i < n; i++) if (Math.abs(dd[i]) < tiny) dd[i] = dd[i] < 0 ? -tiny : tiny;
+    function solve(x) {
+      for (i = 0; i < n - 1; i++) {
+        if (piv[i]) { var tt = x[i] - dl[i] * x[i + 1]; x[i] = x[i + 1]; x[i + 1] = tt; }
+        else x[i + 1] -= dl[i] * x[i];
+      }
+      x[n - 1] /= dd[n - 1];
+      x[n - 2] = (x[n - 2] - du[n - 2] * x[n - 1]) / dd[n - 2];
+      for (i = n - 3; i >= 0; i--) x[i] = (x[i] - du[i] * x[i + 1] - du2[i] * x[i + 2]) / dd[i];
+    }
+    function orth(x) {
+      if (!against) return;
+      for (var pass = 0; pass < 2; pass++) against.forEach(function (v) {
+        var s = dot(x, v), vv = dot(v, v);
+        if (vv > 0) for (var j = 0; j < n; j++) x[j] -= s / vv * v[j];
+      });
+    }
+    var x = new Float64Array(n);
+    for (i = 0; i < n; i++) x[i] = 1 + 0.37 * Math.sin(1.7 * i + 0.3);
+    for (var it = 0; it < 3; it++) {
+      orth(x);
+      solve(x);
+      orth(x);
+      var nr = Math.sqrt(dot(x, x));
+      if (!isFinite(nr) || nr === 0) break;
+      for (i = 0; i < n; i++) x[i] /= nr;
     }
     var big = 0;
     for (i = 0; i < n; i++) if (Math.abs(x[i]) > Math.abs(big)) big = x[i];
@@ -1840,7 +1876,7 @@
     input.setAttribute("spellcheck", "false"); input.setAttribute("autocomplete", "off");
     function read() {
       var v = K.expr.value(input.value, o.params);
-      var bad = !isFinite(v) || (o.min != null && v < o.min) || (o.max != null && v > o.max) || (o.positive && !(v > 0));
+      var bad = !isFinite(v) || (o.min != null && v < o.min) || (o.max != null && v > o.max) || (!!o.positive && !(v > 0));
       if (box) box.classList.toggle("is-bad", bad);
       input.setAttribute("aria-invalid", bad ? "true" : "false");
       if (bad) return;
