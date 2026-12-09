@@ -2408,9 +2408,8 @@ function readSectionSizesForSpread(){
   /* Pinned students (their own seat ID in a 4th roster column) bypass
      Allocate Seats entirely, same as every other seating style - so zone
      sizes only cover the unpinned students who'll actually be matched to
-     these seats later, and their preassigned seats are kept out of the
-     pool so nothing else gets allocated on top of them. */
-  var pinnedSeats=roster.filter(function(e){return e.seat;}).map(function(e){return e.seat;});
+     these seats later. (Their preassigned seats are kept out of the pool
+     by the Allocate Seats handlers, for every seating style.) */
   var unpinned=roster.filter(function(e){return !e.seat;});
   if(!unpinned.length){
     showStatus('Every student in the pasted roster already has a preassigned seat - nothing left for "By instructor/section, spread out" to allocate.','err');
@@ -2419,7 +2418,15 @@ function readSectionSizesForSpread(){
   var defaultInstructor=document.getElementById('instructorName').value;
   var groups=sectionGroupCounts(unpinned,defaultInstructor);
   var sizes=groups.map(function(g){return g.count;});
-  return {groups:groups,sizes:sizes,n:sizes.reduce(function(a,b){return a+b;},0),pinnedSeats:pinnedSeats};
+  return {groups:groups,sizes:sizes,n:sizes.reduce(function(a,b){return a+b;},0)};
+}
+/* Seats pre-assigned in the roster's 4th column belong to those students already, so every
+   seating style keeps them out of the pool Allocate Seats draws from. Otherwise a pre-assigned
+   seat could also be picked for someone else, and the stickers would then come up short by one
+   seat for each such clash. They are not "excluded" seats: the map still shows who sits there. */
+function rosterPinnedSeats(){
+  return parseRosterText(document.getElementById('namesInput').value)
+    .filter(function(e){return e.seat;}).map(function(e){return e.seat;});
 }
 function handleAllocateGeo(geo){
   var seatStyleVal=document.getElementById('seatStyle').value;
@@ -2435,9 +2442,9 @@ function handleAllocateGeo(geo){
     if(isNaN(n)||n<1){showStatus('Enter a valid number ≥ 1.','err');return;}
   }
   var excluded=parseExcluded(document.getElementById('excl').value);
-  if(spreadInfo) excluded=excluded.concat(spreadInfo.pinnedSeats);
-  var usable=buildUsableGeo(geo,excluded);
-  var accessibleSeats=buildUsableAccessibleGeo(geo,excluded);
+  var reserved=excluded.concat(rosterPinnedSeats());
+  var usable=buildUsableGeo(geo,reserved);
+  var accessibleSeats=buildUsableAccessibleGeo(geo,reserved);
   var totalAvail=usable.length+accessibleSeats.length;
   if(totalAvail<n){
     showStatus('Only '+totalAvail+' usable seats ('+accessibleSeats.length+' accessible) - '+n+(spreadInfo?' needed for the pasted roster.':' requested.'),'err');
@@ -2497,9 +2504,9 @@ document.getElementById('goBtn').addEventListener('click',function(){
     if(isNaN(n)||n<1){showStatus('Enter a valid number ≥ 1.','err');return;}
   }
   var excluded=parseExcluded(document.getElementById('excl').value);
-  if(spreadInfo) excluded=excluded.concat(spreadInfo.pinnedSeats);
-  var usable=buildUsable(layout,excluded);
-  var lhSeats=buildUsableLH(layout,excluded);
+  var reserved=excluded.concat(rosterPinnedSeats());
+  var usable=buildUsable(layout,reserved);
+  var lhSeats=buildUsableLH(layout,reserved);
   var totalAvail=usable.length+lhSeats.length;
   if(totalAvail<n){
     showStatus('Only '+totalAvail+' usable seats ('+lhSeats.length+' left-handed) - '+n+(spreadInfo?' needed for the pasted roster.':' requested.'),'err');
