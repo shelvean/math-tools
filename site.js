@@ -117,6 +117,19 @@
       b += plot(f, 0, 6, 0, 1, 2.2);
       return frame(b, W, H, "xMaxYMax meet");
     },
+    /* a block of heat smoothing out: u = [erf((x+1)/2√t) − erf((x−1)/2√t)]/2 at several times */
+    heat: function () {
+      function erf(x) { /* Abramowitz and Stegun 7.1.26: plenty for a drawing */
+        var s = x < 0 ? -1 : 1, t = 1 / (1 + 0.3275911 * Math.abs(x));
+        return s * (1 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * Math.exp(-x * x));
+      }
+      var b = "";
+      [0.002, 0.03, 0.1, 0.25, 0.55, 1.1, 2.2].forEach(function (t, i) {
+        var s = 2 * Math.sqrt(t);
+        b += plot(function (x) { return (erf((x + 1) / s) - erf((x - 1) / s)) / 2; }, -3.2, 3.2, -0.08, 1.15, i === 2 ? 2.2 : 0);
+      });
+      return frame(b, W, H, "xMaxYMax meet");
+    },
     /* compound growth at several rates */
     growth: function () {
       var b = "";
