@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Generate embed.html: copy-and-paste iframe codes for Pressbooks.
 
-Reads the "Mathematical Tools" sections of catalog.html (section headings,
-tool names, links and descriptions) and writes embed.html, a page listing
-every tool with a ready-made embed snippet:
+Reads the subject sections of catalog.html (section headings, tool names,
+links and descriptions) and writes embed.html, a page listing every tool
+with a ready-made embed snippet:
 
     <iframe src=".../tool.html?embed=1" ...></iframe>
     <p><a href=".../tool.html">Open <name> in a new tab</a></p>
@@ -13,8 +13,11 @@ plain link underneath is the fallback for formats that cannot run
 interactive content (PDF and print exports) and for platforms that strip
 iframes.
 
-Re-run after editing catalog.html, then run add_nav_menu.py so the new
-page gets the phone Menu button like every other page.
+The page is one of the site pages: it uses site.css and site.js, with the
+same top bar, header band, side column and footer as catalog.html, plus a
+few rules of its own for the embed options, code boxes and buttons.
+
+Re-run after editing catalog.html.
 """
 import os
 import re
@@ -26,18 +29,15 @@ SITE = 'https://shelvean.github.io/math-tools/'
 
 def parse_catalog():
     src = open(os.path.join(BASE, 'catalog.html'), encoding='utf-8').read()
-    # Only the "Mathematical Tools" group: it ends where the next group starts.
-    start = src.index('id="grp-mathematical-tools"')
-    nxt = src.find('class="cat-grouphd"', start + 40)
-    group = src[start:nxt if nxt > 0 else len(src)]
+    # Only the subject sections (id="sec-..."): the classroom utilities and PDF
+    # tools (id="grp-...") are not simulations to embed in a textbook.
     sections = []
-    for m in re.finditer(r'<h3 id="([^"]+)" class="cat-subhd">(.*?)</h3>(.*?)</ol>', group, re.S):
+    for m in re.finditer(r'<section id="sec-([^"]+)">\s*<h2>(.*?)</h2>\s*<ul class="tools">(.*?)</ul>', src, re.S):
         sec_id, title_html, body = m.groups()
-        title = re.sub(r'<span class="cat-count">.*?</span>', '', title_html)
+        title = re.sub(r'<span class="count">.*?</span>', '', title_html)
         title = html.unescape(re.sub(r'<.*?>', '', title)).strip()
         tools = []
-        for t in re.finditer(r'<a class="tool-name" href="([^"]+)">(.*?)</a>\s*'
-                             r'<span class="tool-desc">(.*?)</span>', body, re.S):
+        for t in re.finditer(r'<li><a href="([^"]+)">(.*?)</a>\s*<span class="what">(.*?)</span></li>', body, re.S):
             href, name, desc = t.groups()
             if not os.path.exists(os.path.join(BASE, href)):
                 continue
@@ -45,7 +45,7 @@ def parse_catalog():
                           'name': html.unescape(re.sub(r'<.*?>', '', name)).strip(),
                           'desc': desc.strip()})
         if tools:
-            sections.append({'id': sec_id.replace('sec-', ''), 'title': title, 'tools': tools})
+            sections.append({'id': sec_id, 'title': title, 'tools': tools})
     return sections
 
 
@@ -54,10 +54,21 @@ HEAD = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#1d4ed8">
-  <meta name="color-scheme" content="light">
-  <title>Embed Math Tools in Pressbooks</title>
   <meta name="description" content="Copy-and-paste iframe embed codes for every Math Tools simulation, ready for Pressbooks chapters and other open textbooks.">
+  <title>Embed Math Tools in Pressbooks | Shelvean Kapita</title>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-LEQE004C92"></script>
+  <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-LEQE004C92');</script>
+
+  <!-- MathJax: render LaTeX equations and formulas (locally vendored, shared with the rest of the site) -->
+  <link rel="preload" href="vendor/mathjax@3.2.2/es5/tex-chtml.js" as="script" crossorigin>
+  <script>
+    window.MathJax = {
+      tex: { inlineMath:[['\\(','\\)']], displayMath:[['\\[','\\]']] },
+      options: { enableAssistiveMml: true, skipHtmlTags: ['script','noscript','style','textarea','pre','code'] }
+    };
+  </script>
+  <script src="vendor/mathjax@3.2.2/es5/tex-chtml.js" async></script>
+
   <meta name="author" content="Shelvean Kapita">
   <link rel="canonical" href="https://shelvean.github.io/math-tools/embed.html">
   <meta property="og:type" content="website">
@@ -66,165 +77,126 @@ HEAD = r"""<!DOCTYPE html>
   <meta property="og:description" content="Copy-and-paste iframe embed codes for every Math Tools simulation, ready for Pressbooks chapters and other open textbooks.">
   <meta property="og:url" content="https://shelvean.github.io/math-tools/embed.html">
   <meta property="og:image" content="https://shelvean.github.io/math-tools/android-chrome-192x192.png">
+  <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary">
-
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-LEQE004C92"></script>
-  <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-LEQE004C92');</script>
-
-  <script>
-    window.MathJax = {
-      tex: {inlineMath:[['$','$'],['\\(','\\)']],displayMath:[['$$','$$'],['\\[','\\]']]},
-      options: { enableAssistiveMml: true, skipHtmlTags: ['script','noscript','style','textarea','pre','code'] }
-    };
-  </script>
-  <script src="vendor/mathjax@3.2.2/es5/tex-chtml.js" async></script>
-
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#faf9f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#151519" media="(prefers-color-scheme: dark)">
+  <script>/* apply a saved light/dark choice before the page paints */try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+  <link rel="preload" href="vendor/fonts/site/fraunces-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="vendor/fonts/site/nunito-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="site.css?v=3">
   <style>
-:root{
-  --bg:#f0f2f5;--card:#fff;--sect:#f8f9fb;
-  --info:#eff6ff;--inf-b:#1d4ed8;--inf-hd:#1e3a8a;
-  --txt:#111827;--txt2:#374151;--muted:#4b5563;
-  --bdr:#6b7280;--bdr2:#d1d5db;--focus:#1d4ed8;
-  --blue:#1d4ed8;--bl2:#1e3a8a;--green:#15803d;
-  --r:.5rem;--r2:.75rem;--link:#1e40af;
-}
-*,*::before,*::after{box-sizing:border-box;}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;
-  background:var(--bg);color:var(--txt);margin:0;min-height:100vh;line-height:1.6;}
-*:focus-visible{outline:3px solid var(--focus);outline-offset:2px;border-radius:2px;}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
-  clip:rect(0,0,0,0);white-space:nowrap;border:0;}
-.skip{position:absolute;top:-100%;left:50%;transform:translateX(-50%);background:var(--blue);
-  color:#fff;padding:.75rem 1.5rem;z-index:1000;border-radius:0 0 var(--r) var(--r);
-  font-weight:700;text-decoration:none;}
-.skip:focus{top:0;}
-
-.nav{position:sticky;top:0;left:0;width:100%;z-index:100;background:var(--card);
-  border-bottom:2px solid var(--bdr);box-shadow:0 1px 3px rgba(0,0,0,.10);}
-.nav-in{max-width:72rem;margin:0 auto;padding:.45rem 1rem;}
-.nav-list{list-style:none;display:flex;justify-content:center;gap:.75rem;margin:0;padding:0;flex-wrap:wrap;}
-.nav-list a{color:var(--link);text-decoration:none;font-weight:700;font-size:1rem;
-  padding:.625rem .5rem;border-radius:.3rem;display:inline-flex;align-items:center;min-height:44px;}
-.nav-list a:hover,.nav-list a:focus-visible{text-decoration:underline;}
-.back-link{display:flex;width:fit-content;align-items:center;gap:6px;font-size:.85rem;font-weight:500;
-  color:#4338ca;text-decoration:none;margin:.5rem auto;}
-.back-link:hover{color:#3730a3;}
-
-.card{background:var(--card);padding:1.1rem 1.25rem;border-radius:var(--r2);
-  max-width:960px;width:calc(100% - 2rem);margin:1rem auto 1.5rem;}
-h1{font-size:1.75rem;font-weight:800;text-align:center;margin:0 0 .2rem;letter-spacing:-.02em;}
-.subtitle{font-size:.9375rem;color:var(--txt2);text-align:center;margin:0 0 1.1rem;}
-
-.how{background:var(--info);border:2px solid var(--inf-b);border-radius:var(--r);
-  padding:.85rem 1.1rem;margin-bottom:1rem;}
-.how h2{font-size:1rem;color:var(--inf-hd);margin:0 0 .4rem;}
-.how ol{margin:0 0 .5rem 1.25rem;padding:0;}
-.how li,.how p{font-size:.9375rem;color:var(--txt2);margin:.2rem 0;}
-.how code{font-size:.85em;background:rgba(29,78,216,.08);padding:.05rem .3rem;border-radius:.25rem;}
-
-.cbar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem;margin-bottom:1rem;
-  background:var(--sect);border:2px solid var(--bdr2);border-radius:var(--r);padding:.6rem .75rem;}
-.cfield{display:flex;flex-direction:column;gap:.18rem;}
-.cfield.grow{flex:1;min-width:12rem;}
-.clbl{font-size:.8125rem;font-weight:700;color:var(--txt2);}
-.cfield input[type=search],.cfield select{min-height:40px;padding:.2rem .5rem;font-size:.9rem;
-  font-weight:600;border:2px solid var(--bdr);border-radius:.375rem;background:var(--card);color:var(--txt);width:100%;}
-.cchk{display:flex;align-items:center;gap:.4rem;font-size:.875rem;font-weight:600;color:var(--txt2);
-  min-height:40px;}
-.cchk input{width:1.1rem;height:1.1rem;}
-
-.sect{margin:1.25rem 0 .5rem;}
-.sect h2{font-size:1.15rem;margin:0 0 .5rem;padding-bottom:.25rem;border-bottom:2px solid var(--bdr2);}
-.tool{border:2px solid var(--bdr2);border-radius:var(--r);background:var(--card);
-  padding:.7rem .85rem;margin-bottom:.6rem;}
-.tool h3{font-size:1rem;margin:0 0 .15rem;}
-.tool h3 a{color:var(--link);}
-.tool .desc{font-size:.875rem;color:var(--txt2);margin:0 0 .5rem;}
-.tool pre{margin:0 0 .5rem;padding:.5rem .65rem;background:#f3f4f6;border:1px solid #e5e7eb;
-  border-radius:.35rem;font:.78rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  white-space:pre-wrap;word-break:break-all;color:#111827;}
-.acts{display:flex;flex-wrap:wrap;gap:.4rem;}
-.btn{display:inline-flex;align-items:center;gap:.35rem;min-height:40px;padding:.35rem .85rem;
-  border-radius:.45rem;font-size:.875rem;font-weight:700;cursor:pointer;text-decoration:none;
-  border:2px solid var(--blue);background:var(--card);color:var(--blue);}
-.btn:hover{background:var(--info);}
-.btn-go{background:var(--blue);color:#fff;}
-.btn-go:hover{background:var(--bl2);}
-.btn.ok{background:#ecfdf5;color:var(--green);border-color:var(--green);}
-.preview{margin-top:.6rem;border:2px dashed var(--bdr2);border-radius:var(--r);overflow:hidden;}
-.preview iframe{display:block;width:100%;border:0;background:#fff;}
-.empty{display:none;text-align:center;color:var(--muted);padding:1rem;}
-
-.footer{margin-top:1.25rem;border-top:2px solid var(--bdr2);padding-top:1rem;
-  text-align:center;color:var(--txt2);font-size:.875rem;}
-.footer a{color:var(--link);}
+/* This page only: the numbered steps, the embed options, and each tool's code box and buttons.
+   Everything takes its colours from site.css, so it follows the light and dark themes. */
+.prose code{font:.88em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--wash);padding:.08em .35em;border-radius:5px;overflow-wrap:anywhere}
+.prose ol.steps{counter-reset:step}
+.prose ol.steps li{counter-increment:step;padding-left:2.1rem}
+.prose ol.steps li::before{content:counter(step);top:.2em;left:0;width:1.45rem;height:1.45rem;display:grid;place-items:center;
+  background:var(--ink);color:var(--bg);font-size:.8rem;font-weight:600;line-height:1}
+.opts{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.9rem 1.25rem;background:var(--wash);border-radius:10px;padding:1rem 1.35rem;font-size:.95rem}
+.opts .field{display:flex;flex-direction:column;gap:.25rem}
+.opts .field.grow{flex:1;min-width:13rem}
+.opts label{font-size:.88rem;font-weight:600;color:var(--muted)}
+.opts input[type=search],.opts select{font:inherit;font-size:.95rem;min-height:2.6rem;width:100%;padding:.3rem .75rem;border-radius:8px;
+  border:1px solid var(--faint);background:var(--bg);color:var(--ink)}
+.opts .check{display:flex;align-items:center;gap:.5rem;min-height:2.6rem}
+.opts .check input{width:1.1rem;height:1.1rem;accent-color:var(--link)}
+.prose .tools .tool{padding:1rem 0 1.15rem}
+.prose .tools h3{font-size:inherit;font-weight:600;color:inherit;margin:0}
+.tool pre{margin:.7rem 0;padding:.8rem 1rem;background:var(--wash);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.tool pre code{font-size:.8rem;line-height:1.55;background:none;padding:0;color:var(--ink)}
+.acts{display:flex;flex-wrap:wrap;gap:.5rem}
+.prose .tools .ebtn{display:inline-flex;align-items:center;font:inherit;font-size:.88rem;font-weight:600;min-height:2.5rem;padding:.3rem 1rem;
+  border-radius:999px;border:0;cursor:pointer;text-decoration:none;background:var(--bg);color:var(--muted);box-shadow:0 0 0 1px var(--faint)}
+.prose .tools .ebtn:hover{color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.prose .tools .ebtn.go{background:var(--ink);color:var(--bg);box-shadow:none}
+.prose .tools .ebtn.go:hover{filter:brightness(1.25)}
+.prose .tools .ebtn.ok{background:var(--accent-ink);color:var(--bg);box-shadow:none}
+.preview{margin-top:.9rem;border:1px solid var(--rule);border-radius:10px;overflow:hidden}
+.preview iframe{display:block;width:100%;border:0;background:#fff}
+.empty{display:none;color:var(--muted)}
+@media print{.opts,.acts,.preview{display:none!important}}
   </style>
-<link rel="stylesheet" href="nav.css">
 </head>
 """
 
 BODY_TOP = r"""<body>
-<a href="#main" class="skip">Skip to main content</a>
+<a class="skip" href="#main">Skip to main content</a>
 <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
-
-<!-- site-nav:start -->
-<div class="sitebar"><div class="sitebar-in"><a class="sitebar-mark" href="index.html">Shelvean Kapita</a><nav class="sitebar-nav" aria-label="Site"><a href="index.html">Home</a><a href="catalog.html" class="here">Tools</a><a href="teaching.html">Teaching</a><a href="about.html">About</a><a href="cv.html">CV</a></nav></div></div>
-<!-- site-nav:end -->
-
-<a href="catalog.html" class="back-link" aria-label="Back to the catalog">&larr; Back to the Catalog</a>
-
-<main id="main" class="card">
-  <h1>Embed Math Tools in Pressbooks</h1>
-  <p class="subtitle">Every simulation below can be placed inside a Pressbooks chapter, or any web page that accepts an
-    <code>&lt;iframe&gt;</code>. Readers then use the live tool without leaving the book.</p>
-
-  <section class="how" aria-labelledby="how-hd">
-    <h2 id="how-hd">How to embed a tool</h2>
-    <ol>
-      <li>Find the tool below and press <strong>Copy embed code</strong>.</li>
-      <li>In the Pressbooks chapter editor, switch from the <strong>Visual</strong> tab to the <strong>Text</strong> (HTML) tab.</li>
-      <li>Paste the code where the tool should appear, then save and view the chapter.</li>
-    </ol>
-    <p>The embedded version shows only the tool. This site's menus, the tool's title and introduction, the footer and
-      the feedback button are hidden. The contrast button sits directly under the tool. A tool taller than the frame
-      scrolls inside it, so choose a height that shows the tool at its starting size. The code also adds an ordinary
-      link under the frame. PDF and print exports cannot run interactive content, so readers of those versions still
-      get a working link.</p>
-    <p>If Pressbooks removes the <code>&lt;iframe&gt;</code> when you save, your Pressbooks network may only accept embeds
-      from approved sites. Ask your network administrator to allow <code>shelvean.github.io</code>.</p>
-    <p>Any tool can also be embedded by hand: add <code>?embed=1</code> to its address, e.g.
-      <code>https://shelvean.github.io/math-tools/pendulum_simulator.html?embed=1</code>.</p>
-  </section>
-
-  <div class="cbar" role="group" aria-label="Embed options">
-    <div class="cfield grow">
-      <label class="clbl" for="q">Search tools</label>
-      <input type="search" id="q" placeholder="e.g. pendulum, eigenvalues, Newton" autocomplete="off">
+<header class="bar"><div class="wrap">
+  <a class="mark" href="index.html">Shelvean Kapita</a>
+  <nav class="site-nav" aria-label="Site"><a href="index.html">Home</a><a href="catalog.html" aria-current="page">Tools</a><a href="teaching.html">Teaching</a><a href="about.html">About</a><a href="cv.html">CV</a></nav>
+  <button type="button" class="theme" aria-label="Switch to dark mode"><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+</div>
+<div class="subbar"><div class="wrap"><span class="sub-label">Tools</span><nav class="sub-nav" aria-label="Tools by subject"><a href="catalog.html">All tools</a><a href="projects.html">Differential Equations</a><a href="pde.html">PDEs</a><a href="dynamical.html">Dynamical Systems</a><a href="linear.html">Linear Algebra</a><a href="numerical.html">Numerical Methods</a><a href="optim.html">Optimization</a><a href="calculus.html">Calculus</a><a href="businessmath.html">Business Math</a></nav></div></div></header>
+<main class="wrap" id="main">
+  <header class="hero small">
+    <div class="motif"></div>
+    <div>
+      <p class="eyebrow"><a href="catalog.html">&larr; Back to the catalog</a></p>
+      <h1>Embed Math Tools in Pressbooks</h1>
+      <p class="lede">Ready-made code to place any simulation inside a Pressbooks chapter, or any web page that accepts an iframe.</p>
     </div>
-    <div class="cfield">
-      <label class="clbl" for="height">Frame height</label>
-      <select id="height">
-        <option value="600">600 px - short</option>
-        <option value="800">800 px</option>
-        <option value="1000" selected>1000 px - default</option>
-        <option value="1200">1200 px</option>
-        <option value="1500">1500 px - tall</option>
-      </select>
-    </div>
-    <label class="cchk"><input type="checkbox" id="fallback" checked> Include link below the frame</label>
-  </div>
-  <p id="count" class="sr-only" aria-live="polite"></p>
+  </header>
+  <div class="page">
+    <aside class="side">
+      <nav aria-label="On this page"><b>On this page</b><a href="#how">How to embed a tool</a><a href="#options">Search and options</a>%(side)s</nav>
+    </aside>
+    <div class="prose">
+      <section id="how" aria-labelledby="how-hd">
+        <h2 id="how-hd">How to embed a tool</h2>
+        <p>Every simulation below can be placed inside a Pressbooks chapter, or any web page that accepts an
+          <code>&lt;iframe&gt;</code>. Readers then use the live tool without leaving the book.</p>
+        <ol class="steps">
+          <li>Find the tool below and press <strong>Copy embed code</strong>.</li>
+          <li>In the Pressbooks chapter editor, switch from the <strong>Visual</strong> tab to the <strong>Text</strong> (HTML) tab.</li>
+          <li>Paste the code where the tool should appear, then save and view the chapter.</li>
+        </ol>
+        <p>The embedded version shows only the tool. This site's menus, the tool's title and introduction, the footer and
+          the feedback button are hidden. The contrast button, or the light and dark switch, sits directly under the tool. A tool taller than the frame
+          scrolls inside it, so choose a height that shows the tool at its starting size. The code also adds an ordinary
+          link under the frame. PDF and print exports cannot run interactive content, so readers of those versions still
+          get a working link.</p>
+        <div class="box">
+          <p>If Pressbooks removes the <code>&lt;iframe&gt;</code> when you save, your Pressbooks network may only accept embeds
+            from approved sites. Ask your network administrator to allow <code>shelvean.github.io</code>.</p>
+          <p>Any tool can also be embedded by hand: add <code>?embed=1</code> to its address, e.g.
+            <code>https://shelvean.github.io/math-tools/pendulum_simulator.html?embed=1</code>.</p>
+        </div>
+      </section>
+      <section id="options" class="wide" aria-labelledby="options-hd">
+        <h2 id="options-hd">Search and options</h2>
+        <div class="opts" role="group" aria-label="Embed options">
+          <div class="field grow">
+            <label for="q">Search tools</label>
+            <input type="search" id="q" placeholder="e.g. pendulum, eigenvalues, Newton" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="height">Frame height</label>
+            <select id="height">
+              <option value="600">600 px - short</option>
+              <option value="800">800 px</option>
+              <option value="1000" selected>1000 px - default</option>
+              <option value="1200">1200 px</option>
+              <option value="1500">1500 px - tall</option>
+            </select>
+          </div>
+          <label class="check"><input type="checkbox" id="fallback" checked> Include link below the frame</label>
+        </div>
+        <p id="count" class="sr-only" aria-live="polite"></p>
+        <p class="empty" id="empty">No tools match your search.</p>
+      </section>
 """
 
-BODY_BOTTOM = r"""
-  <p class="empty" id="empty">No tools match your search.</p>
-
-  <footer class="footer" role="contentinfo">
-    <p>&copy; 2026 Shelvean Kapita - Department of Mathematics, Texas A&amp;M University. Educational content licensed under
-      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>; source code under the
-      <a href="https://opensource.org/licenses/MIT">MIT License</a>. </p>
-  </footer>
+BODY_BOTTOM = r"""    </div>
+  </div>
 </main>
+<footer class="site"><div class="wrap">
+  <p>&copy; 2026 <a href="index.html">Shelvean Kapita</a>, Department of Mathematics, Texas A&amp;M University. <a href="mailto:kapita@tamu.edu">kapita@tamu.edu</a></p>
+  <p>Educational content under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>; source code under the <a href="https://opensource.org/licenses/MIT">MIT License</a>.</p>
+</div></footer>
+<script src="site.js?v=3"></script>
 
 <script>
 (function () {
@@ -236,12 +208,14 @@ BODY_BOTTOM = r"""
   function esc(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
+  /* the tool's name as plain text: a title attribute or a screen reader would read TeX as typed */
+  function plainName(tool) { return tool.getAttribute('data-name').replace(/\\[()]/g, ''); }
   function snippet(tool) {
-    var href = tool.getAttribute('data-href'), name = tool.getAttribute('data-name');
+    var href = tool.getAttribute('data-href'), name = plainName(tool);
     var code = '<iframe src="' + SITE + href + '?embed=1" title="' + esc(name) + ' (interactive tool)" ' +
       'width="100%" height="' + heightSel.value + '" frameborder="0" loading="lazy" allowfullscreen></iframe>';
     if (fallback.checked) {
-      code += '\n<p><a href="' + SITE + href + '" target="_blank" rel="noopener">Open the ' + esc(name) +
+      code += '\n<p><a href="' + SITE + href + '" target="_blank" rel="noopener">Open the ' + esc(name.replace(/^The /, '')) +
         ' in a new tab</a></p>';
     }
     return code;
@@ -278,7 +252,7 @@ BODY_BOTTOM = r"""
     if (btn.getAttribute('data-act') === 'copy') {
       copyText(snippet(tool), function () {
         btn.textContent = 'Copied!'; btn.classList.add('ok');
-        document.getElementById('live').textContent = 'Embed code for ' + tool.getAttribute('data-name') + ' copied.';
+        document.getElementById('live').textContent = 'Embed code for ' + plainName(tool) + ' copied.';
         setTimeout(function () { btn.textContent = 'Copy embed code'; btn.classList.remove('ok'); }, 1600);
       });
     } else {
@@ -288,7 +262,7 @@ BODY_BOTTOM = r"""
       else {
         var f = document.createElement('iframe');
         f.src = tool.getAttribute('data-href') + '?embed=1';
-        f.title = 'Preview of the embedded ' + tool.getAttribute('data-name');
+        f.title = 'Preview of the embedded ' + plainName(tool);
         f.height = heightSel.value; f.loading = 'lazy';
         box.appendChild(f); box.hidden = false;
       }
@@ -319,25 +293,26 @@ BODY_BOTTOM = r"""
 
 
 def render(sections):
-    out = [HEAD, BODY_TOP]
+    side = ''.join('<a href="#s-%s">%s</a>' % (s['id'], html.escape(s['title'])) for s in sections)
+    out = [HEAD, BODY_TOP % {'side': side}]
     for s in sections:
-        out.append('\n  <section class="sect" aria-labelledby="s-%s">\n    <h2 id="s-%s">%s</h2>\n'
-                   % (s['id'], s['id'], html.escape(s['title'])))
+        out.append('      <section class="sect wide" id="s-%s">\n        <h2>%s<span class="count">%d</span></h2>\n'
+                   '        <ul class="tools">\n' % (s['id'], html.escape(s['title']), len(s['tools'])))
         for t in s['tools']:
             name = html.escape(t['name'], quote=True)
             out.append(
-                '    <article class="tool" data-href="%(href)s" data-name="%(name)s">\n'
-                '      <h3><a href="%(href)s">%(name)s</a></h3>\n'
-                '      <p class="desc">%(desc)s</p>\n'
-                '      <pre aria-label="Embed code for %(name)s"><code></code></pre>\n'
-                '      <div class="acts">\n'
-                '        <button type="button" class="btn btn-go" data-act="copy">Copy embed code</button>\n'
-                '        <button type="button" class="btn" data-act="preview" aria-expanded="false">Preview</button>\n'
-                '        <a class="btn" href="%(href)s?embed=1" target="_blank" rel="noopener">Open embedded view &#8599;</a>\n'
-                '      </div>\n'
-                '      <div class="preview" hidden></div>\n'
-                '    </article>\n' % {'href': html.escape(t['href'], quote=True), 'name': name, 'desc': t['desc']})
-        out.append('  </section>\n')
+                '          <li class="tool" data-href="%(href)s" data-name="%(name)s">\n'
+                '            <h3><a href="%(href)s">%(name)s</a></h3>\n'
+                '            <span class="what desc">%(desc)s</span>\n'
+                '            <pre aria-label="Embed code for %(name)s"><code></code></pre>\n'
+                '            <div class="acts">\n'
+                '              <button type="button" class="ebtn go" data-act="copy">Copy embed code</button>\n'
+                '              <button type="button" class="ebtn" data-act="preview" aria-expanded="false">Preview</button>\n'
+                '              <a class="ebtn" href="%(href)s?embed=1" target="_blank" rel="noopener">Open embedded view &#8599;</a>\n'
+                '            </div>\n'
+                '            <div class="preview" hidden></div>\n'
+                '          </li>\n' % {'href': html.escape(t['href'], quote=True), 'name': name, 'desc': t['desc']})
+        out.append('        </ul>\n      </section>\n')
     out.append(BODY_BOTTOM)
     return ''.join(out)
 
