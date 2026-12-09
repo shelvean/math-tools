@@ -517,6 +517,13 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
           For Clamped Spline, supply the two endpoint derivatives.
         </li>
         <li>
+          <strong>Point order:</strong> By default the points are sorted by increasing \(x\).
+          Tick <em>Keep points in the order entered</em> to use them exactly as typed:
+          the interpolating polynomial is the same, but the node labels \(x_0,x_1,\ldots\),
+          the Newton basis and divided-difference table, the Lagrange basis numbering and the
+          rows of the Vandermonde system follow your order.  Splines always use increasing \(x\).
+        </li>
+        <li>
           <strong>From function:</strong> Enter a function expression, a domain \([a,b]\),
           and the number of interpolation nodes.  Choose <em>Equispaced</em> or
           <em>Chebyshev</em> nodes.  For Hermite and Clamped Spline in function mode,
@@ -572,6 +579,9 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
             <label for="f_values">\(y = f(x)\) values (comma separated)</label>
             <input type="text" id="f_values" placeholder="e.g. 1, 0, sin(pi/3), 1">
           </div>
+        </div>
+        <div class="itype-row" id="keep_order_row">
+          <label for="keep_order"><input type="checkbox" id="keep_order"> Keep points in the order entered (do not sort by \(x\))</label>
         </div>
         <div class="cbar" id="fp_input" style="display:none;">
           <div class="cfield">
@@ -882,7 +892,7 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
         return `\\left( x + ${formatNumber(-xVal)} \\right)`;
     }
 
-    function groupFactors(factors) {
+    function groupFactors(factors, keepOrder) {
         const termCounts = new Map();
         factors.forEach(term => { termCounts.set(term, (termCounts.get(term) || 0) + 1); });
         const getXVal = (term) => {
@@ -895,7 +905,9 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
             }
             return 0;
         };
-        const uniqueTerms = Array.from(termCounts.keys()).sort((a, b) => getXVal(a) - getXVal(b));
+        // Map keys iterate in first-appearance order, i.e. the node order.
+        const uniqueTerms = Array.from(termCounts.keys());
+        if (!keepOrder) uniqueTerms.sort((a, b) => getXVal(a) - getXVal(b));
         return uniqueTerms.map(term => {
             const count = termCounts.get(term);
             return count > 1 ? term + '^{' + count + '}' : term;
@@ -956,7 +968,7 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
         output: null, outputToggles: null, downloadContainer: null,
         evalContainer: null, evalOutput: null, plot: null,
         xValues: null, fValues: null, fpValues: null, endpointFpValues: null,
-        fpInput: null, endpointFpInput: null, funcStr: null, a: null, b: null,
+        fpInput: null, endpointFpInput: null, keepOrder: null, keepOrderRow: null, funcStr: null, a: null, b: null,
         nPoints: null, showPolynomial: null, showTable: null, showMatrix: null,
         showPoints: null, evalX: null, downloadBtn: null,
         custom: null, functionRadio: null, customInputs: null, functionInputs: null
@@ -975,6 +987,8 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
         domCache.endpointFpValues = document.getElementById('endpoint_fp_values');
         domCache.fpInput = document.getElementById('fp_input');
         domCache.endpointFpInput = document.getElementById('endpoint_fp_input');
+        domCache.keepOrder = document.getElementById('keep_order');
+        domCache.keepOrderRow = document.getElementById('keep_order_row');
         domCache.funcStr = document.getElementById('func_str');
         domCache.a = document.getElementById('a');
         domCache.b = document.getElementById('b');
@@ -1067,14 +1081,22 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
                 originalFunc = func;
             }
 
-            // Sort by x
-            const indices = x.map((_,i)=>i).sort((a,b)=>x[a]-x[b]);
-            x = indices.map(i=>x[i]); y = indices.map(i=>y[i]);
-            if (yp) yp = indices.map(i=>yp[i]);
+            // Sort by x, unless the user asked to keep custom points in the
+            // order entered. The node order changes the Newton/Hermite basis
+            // and divided-difference table, the Lagrange indexing and the
+            // Vandermonde rows (the interpolant itself is the same). Splines
+            // are piecewise on consecutive intervals, so they always sort.
+            const isSpline = method === 'cubic_spline' || method === 'clamped_cubic_spline';
+            const keepOrder = inputType === 'custom' && !isSpline && domCache.keepOrder.checked;
+            if (!keepOrder) {
+                const indices = x.map((_,i)=>i).sort((a,b)=>x[a]-x[b]);
+                x = indices.map(i=>x[i]); y = indices.map(i=>y[i]);
+                if (yp) yp = indices.map(i=>yp[i]);
+            }
             const n = x.length;
 
             // Plot domain: exactly [min(x), max(x)] - no padding
-            const xmin = x[0], xmax = x[x.length-1];
+            const xmin = Math.min(...x), xmax = Math.max(...x);
             const plotRange = [xmin, xmax];
 
             output.innerHTML='';output.style.display='block';
@@ -1199,7 +1221,7 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
                     const sign=ct.startsWith('-')?'-':'+'; ct=ct.replace(/^-/,'');
                     const cs=(ct==='1'&&k>0)?'':ct;
                     const facs=[]; for(let m=0;m<k;m++) facs.push(formatTerm(x[m]));
-                    rawTerms3.push({ sign, tex: cs+groupFactors(facs) });
+                    rawTerms3.push({ sign, tex: cs+groupFactors(facs, keepOrder) });
                 }
                 polynomialDiv.appendChild(renderPolyScrollBox(rawTerms3,'p(x) =')); hasPolynomial=true;
                 pFunc=(function(dd2){return function(xx){let r=dd2[0][0],prod=1;for(let k=1;k<n;k++){prod*=(xx-x[k-1]);r+=dd2[0][k]*prod;}return isFinite(r)?r:NaN;};})(dd);
@@ -1210,7 +1232,7 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
                 let z=[], Q=Array.from({length:2*n},()=>new Array(2*n).fill(0)), pm=[], totalRows=0;
                 for(let j=0;j<n;j++){z.push(x[j]);Q[totalRows][0]=y[j];pm.push(j);totalRows++;if(yp&&!isNaN(yp[j])){z.push(x[j]);Q[totalRows][0]=y[j];pm.push(j);totalRows++;}}
                 for(let k=1;k<totalRows;k++) for(let i=0;i<totalRows-k;i++){
-                    if(Math.abs(z[i+k]-z[i])<1e-12){if(k===1)Q[i][k]=yp[pm[i]];else{output.innerHTML='<div class="text-red-500">Higher multiplicity not supported</div>';return;}}
+                    if(Math.abs(z[i+k]-z[i])<1e-12){if(k===1&&pm[i]===pm[i+1])Q[i][k]=yp[pm[i]];else{output.innerHTML='<div class="text-red-500">Error: Duplicate x values are not supported</div>';return;}}
                     else Q[i][k]=(Q[i+1][k-1]-Q[i][k-1])/(z[i+k]-z[i]);
                 }
                 // Hermite DD table
@@ -1234,7 +1256,7 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
                 // Polynomial scroll box
                 polynomialDiv=document.createElement('div');polynomialDiv.id='polynomial-section';
                 const rawTerms4=[];
-                for(let k=0;k<totalRows;k++){const cn=Q[0][k];if(Math.abs(cn)<1e-12)continue;let ct=toFraction(cn);if(ct==='0')continue;const sign=ct.startsWith('-')?'-':'+';ct=ct.replace(/^-/,'');const cs=(ct==='1'&&k>0)?'':ct;const facs=[];for(let m=0;m<k;m++)facs.push(formatTerm(z[m]));rawTerms4.push({sign,tex:cs+groupFactors(facs)});}
+                for(let k=0;k<totalRows;k++){const cn=Q[0][k];if(Math.abs(cn)<1e-12)continue;let ct=toFraction(cn);if(ct==='0')continue;const sign=ct.startsWith('-')?'-':'+';ct=ct.replace(/^-/,'');const cs=(ct==='1'&&k>0)?'':ct;const facs=[];for(let m=0;m<k;m++)facs.push(formatTerm(z[m]));rawTerms4.push({sign,tex:cs+groupFactors(facs, keepOrder)});}
                 polynomialDiv.appendChild(renderPolyScrollBox(rawTerms4,'H(x) ='));hasPolynomial=true;
                 pFunc=(function(Q2,z2,tr){return function(xx){let r=Q2[0][0]||0,prod=1;for(let k=1;k<tr;k++){prod*=(xx-z2[k-1]);r+=(Q2[0][k]||0)*prod;}return isFinite(r)?r:NaN;};})(Q,z,totalRows);
             }
@@ -1436,6 +1458,8 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
         else{domCache.customInputs.style.display='none';domCache.functionInputs.style.display='block';}
         domCache.fpInput.style.display=(selectedMethod==='hermite'&&domCache.custom.checked)?'block':'none';
         domCache.endpointFpInput.style.display=(selectedMethod==='clamped_cubic_spline'&&domCache.custom.checked)?'block':'none';
+        // Splines always use the points in increasing x, so the option does not apply.
+        domCache.keepOrderRow.style.display=(selectedMethod==='cubic_spline'||selectedMethod==='clamped_cubic_spline')?'none':'';
         domCache.output.innerHTML='';domCache.output.style.display='none'; domCache.plot.innerHTML='';
         domCache.downloadBtn.style.display='none'; domCache.evalContainer.style.display='none';
         domCache.evalOutput.innerHTML=''; pFunc=null; originalFunc=null;
@@ -1444,6 +1468,7 @@ html.embed .contrast-toggle, html.embed .ctoggle, html.embed .hctog { position: 
     function initEventListeners() {
         domCache.custom.addEventListener('change', updateInputDisplay);
         domCache.functionRadio.addEventListener('change', updateInputDisplay);
+        domCache.keepOrder.addEventListener('change', updateInputDisplay);
     }
 
     document.querySelectorAll('.mbtn').forEach(btn => {
