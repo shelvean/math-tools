@@ -60,6 +60,11 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 <script src="vendor/mathjax@3.2.2/es5/tex-chtml.js" defer></script>
 <link rel="stylesheet" href="site.css?v=3">
 <link rel="stylesheet" href="toolkit.css?v=1">
+<style>
+/* numbers that change while the run plays keep their width, so nothing moves */
+#time-out{min-width:9.5em;text-align:right}
+.k-check .num{min-width:5.6em}
+</style>
 </head>
 <body class="k-wide">
 <a class="skip" href="#main">Skip to main content</a>
@@ -1433,41 +1438,45 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     agree.hidden = !(st.bench === "trefftz" && !seriesWhy());
     if (!run) { ["#ck-err", "#ck-agree", "#ck-stab", "#ck-order", "#ck-energy"].forEach(function (s) { check(s, "off", "—", ""); }); return; }
     var m = st.row, span = view.span, blown = run.blow >= 0, imp = run.scheme === "implicit";
-    var serNote = function (e) {
+    /* The texts under the numbers stay the same for the whole run, so that
+       playing it changes only the numbers and the dots, and nothing moves. */
+    var serNote = function () {
       if (useTz() || !serUsable()) return "";
       var sr = ser.sr;
       if (sr.jumps > 1e-6 * span) return " The solution jumps, and the series overshoots beside each jump by about 9% of it (Gibbs); Trefftz carries jumps exactly.";
       if (!isFinite(sr.trunc)) return " The series converges slowly here; Trefftz is exact.";
-      if (sr.trunc > 0.1 * e) return " The series itself may be off by up to about " + K.fmt(sr.trunc, 1) + " here; Trefftz is exact.";
+      if (sr.trunc > 1e-4 * span) return " The series itself may be off by up to about " + K.fmt(sr.trunc, 1) + " here; Trefftz is exact.";
       return "";
     };
     /* the scheme against the benchmark now */
     K.$("#ck-err .what").textContent = "Scheme against " + (useTz() ? "Trefftz" : "the series") + " at this time";
+    var errSub = "Largest difference at the nodes; the values span " + K.fmt(span, 3, { trim: true }) + " in this run. " +
+      (once.G > 1 + 1e-12 ? "The scheme is unstable, and its shortest waves grow each step." : "Expected size Δx² + Δt²." + serNote());
     if (!haveRef()) check("#ck-err", "off", "…", "Waiting for the benchmark.");
-    else if (m === 0) check("#ck-err", "off", "—", "At t = 0 both start from the same data.");
-    else if (blown && m >= run.blow) check("#ck-err", "bad", "no value", "The scheme blew up before this time.");
+    else if (m === 0) check("#ck-err", "off", "—", errSub);
+    else if (blown && m >= run.blow) check("#ck-err", "bad", "no value", errSub);
     else {
-      var e = maxErr(m), rel = e / span;
-      check("#ck-err", K.ui.agree(rel, 0.01), K.fmt(e, 2), rel > 1
-        ? "Largest difference at the nodes, " + K.fmt(rel, 2) + " times the range" + (once.G > 1 + 1e-12 ? ": the unstable waves are growing." : ".")
-        : "Largest difference at the nodes, " + K.pct(rel, rel < 0.001 ? 3 : 2) + " of the range. Expected size Δx² + Δt²." + serNote(e));
+      var e = maxErr(m);
+      check("#ck-err", K.ui.agree(e / span, 0.01), K.fmt(e, 2), errSub);
     }
     /* the two benchmarks against each other */
     if (!agree.hidden) {
       if (tz.err && tz.errPk === problemKey) check("#ck-agree", "bad", "—", "Trefftz failed: " + tz.err);
       else if (!useTz() || !serUsable()) check("#ck-agree", "off", "…", useTz() ? "Summing the modes." : "Solving along the characteristics.");
-      else if (m === 0) check("#ck-agree", "off", "—", "At t = 0 both start from the same data.");
       else {
-        var sa = rowOf("s", m, "p"), za = rowOf("z", m, "p"), gap = 0, sr = ser.sr;
-        for (var j = 0; j < sa.length; j++) gap = Math.max(gap, Math.abs(sa[j] - za[j]));
-        var relg = gap / span, within = gap <= 2 * sr.trunc + 1e-13 * span;
-        var stA = relg <= 1e-6 ? "ok" : within && relg <= 1e-3 ? "ok" : relg <= 1e-3 || gap <= 3 * sr.trunc ? "warn" : "bad";
-        check("#ck-agree", stA, K.fmt(gap, 2),
-          relg <= 1e-6 ? "Two independent methods: the modal series, and d’Alembert’s solution carried along the characteristics."
-            : sr.jumps > 1e-6 * span ? "The solution jumps: at a jump the series takes the mean of the two sides, and beside it overshoots by about 9% (Gibbs). Trefftz is exact."
-            : !isFinite(sr.trunc) ? "The series converges too slowly here to estimate its own error. Trefftz is exact up to rounding."
-            : within ? "Within the series’ own error estimate, " + K.fmt(sr.trunc, 1) + ": corners in the data, or end values that change in time, make it converge slowly. Trefftz is exact up to rounding."
-            : "More than the series’ own error estimate, " + K.fmt(sr.trunc, 1) + ", so one of the two methods is less accurate than it claims.");
+        /* the text judges the whole run; the number and the dot follow the time */
+        var sr = ser.sr, all = agreeOverRun(), withinAll = all <= 2 * sr.trunc + 1e-13 * span;
+        var sub = all / span <= 1e-6 ? "Two independent methods, the modal series and d’Alembert’s solution carried along the characteristics, agree to " + K.fmt(all, 2) + " over the run."
+          : sr.jumps > 1e-6 * span ? "The solution jumps: at a jump the series takes the mean of the two sides, and beside it overshoots by about 9% (Gibbs). Trefftz is exact."
+          : !isFinite(sr.trunc) ? "The series converges too slowly here to estimate its own error. Trefftz is exact up to rounding."
+          : withinAll ? "Over the run they differ by up to " + K.fmt(all, 2) + ", within the series’ own error estimate, " + K.fmt(sr.trunc, 1) + ": corners in the data, or end values that change in time, make it converge slowly. Trefftz is exact up to rounding."
+          : "Over the run they differ by up to " + K.fmt(all, 2) + ", more than the series’ own error estimate, " + K.fmt(sr.trunc, 1) + ", so one of the two methods is less accurate than it claims.";
+        if (m === 0) check("#ck-agree", "off", "—", sub);
+        else {
+          var gap = benchGap(m), relg = gap / span, within = gap <= 2 * sr.trunc + 1e-13 * span;
+          var stA = relg <= 1e-6 ? "ok" : within && relg <= 1e-3 ? "ok" : relg <= 1e-3 || gap <= 3 * sr.trunc ? "warn" : "bad";
+          check("#ck-agree", stA, K.fmt(gap, 2), sub);
+        }
       }
     }
     /* stability over the grid's modes */
@@ -1569,6 +1578,21 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (ser.sr && ser.pk === problemKey) return { amp: ser.sr.amp, mu: ser.sr.mu };
     if (dataModesKept.pk !== problemKey) { dataModesKept.m = dataModes(pb); dataModesKept.pk = problemKey; }
     return dataModesKept.m;
+  }
+  /* the gap between the two benchmarks at stored time m, and its largest value
+     over a sample of the run's times (once for each pair of solutions) */
+  function benchGap(m) {
+    var sa = rowOf("s", m, "p"), za = rowOf("z", m, "p"), gap = 0;
+    for (var j = 0; j < sa.length; j++) gap = Math.max(gap, Math.abs(sa[j] - za[j]));
+    return gap;
+  }
+  function agreeOverRun() {
+    if (once.agreeS === ser.sr && once.agreeZ === tz.sol) return once.agree;
+    var big = 0, k = Math.max(1, Math.round(run.rows / 24));
+    for (var m = k; m <= run.rows; m += k) big = Math.max(big, benchGap(m));
+    big = Math.max(big, benchGap(run.rows));
+    once.agreeS = ser.sr; once.agreeZ = tz.sol; once.agree = big;
+    return big;
   }
   function maxErr(m) {
     var exact = refRow(m, "n"), N1 = run.N + 1, e = 0;
@@ -1676,7 +1700,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   function drawProfile(P, ctx) {
     if (!run) return;
     var m = st.row, N1 = run.N + 1, row = run.U.subarray(m * N1, (m + 1) * N1), pal = P.pal, s = pal.series;
-    var blown = run.blow >= 0 && m >= run.blow, ref = refRow(m, "p"), tTxt = K.fmt(run.times[m], 3, { trim: true });
+    var blown = run.blow >= 0 && m >= run.blow, ref = refRow(m, "p"), tTxt = tText(run.times[m]).trim();
     P.y.label = st.prof === "u" ? "$u$" : "$U - u$";
     if (st.prof === "u") {
       P.setX(0, pb.L).setY(view.lo, view.hi);
@@ -1687,7 +1711,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         P.line(run.x, row, { color: s[1], width: 1.9 });
         if (run.N <= 60) P.points(run.x, row, { color: s[1], r: run.N <= 24 ? 2.8 : 2.1 });
       }
-      K.$("#prof-title").textContent = "Profile at t = " + tTxt;
+      cornerText(P, "t = " + tTxt);
       P.cv.setAttribute("aria-label", "Profile at t = " + tTxt + ": the " + NAMES[run.scheme] + " scheme" + (ref ? " against the " + refName() : "") + ", with the starting shape dotted.");
     } else {
       var exact = refRow(m, "n"), err = new Float64Array(N1), big = 0, j;
@@ -1702,9 +1726,17 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         if (run.N <= 80) P.points(run.x, err, { color: s[1], r: 2.1 });
       }
       P.y.fmt = null;
-      K.$("#prof-title").textContent = !exact ? "Error at t = " + tTxt : m === 0 ? "Error at t = 0" : "Error at t = " + tTxt + ", largest " + K.fmt(big, 2);
+      cornerText(P, "t = " + tTxt + (exact && m > 0 && !blown ? " · largest " + K.fmt(big, 2) : ""));
       P.cv.setAttribute("aria-label", exact ? "Scheme minus " + refName() + " at the nodes; largest size " + K.fmt(big, 2) + "." : "The error, once the benchmark is ready.");
     }
+  }
+
+  /* the time, drawn in the plot's top right corner rather than in its title,
+     so that the title keeps its length while the run plays */
+  function cornerText(P, str) {
+    var c = P.ctx;
+    c.save(); c.font = "500 11.5px " + P.pal.font; c.fillStyle = P.pal.faint; c.textAlign = "right"; c.textBaseline = "middle";
+    c.fillText(str, P.r.x1, P.r.y0 - 13); c.restore();
   }
 
   var TICKS = [0, PI / 4, PI / 2, 3 * PI / 4, PI], TICKLBL = ["0", "π/4", "π/2", "3π/4", "π"];
@@ -1757,6 +1789,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 
   function legends() {
     var p = K.pal(), s = p.series, name = NAMES[st.scheme];
+    K.$("#prof-title").textContent = st.prof === "u" ? "Profile" : "Error at the nodes";
     if (st.prof === "u") K.ui.legend("#leg-prof", [{ label: name, color: s[1] }]
       .concat(haveRef() ? [{ label: refName(), color: p.ink, kind: "band" }] : [])
       .concat([{ label: "start", color: p.faint, kind: "dot" }]));
@@ -1789,8 +1822,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var m = st.row;
     timeInput.value = m;
     timeInput.style.setProperty("--p", (100 * m / (run.rows || 1)) + "%");
-    K.$("#time-out").textContent = "t = " + K.fmt(run.times[m], 3, { trim: true }) + " of " + K.fmt(run.tEnd, 3, { trim: true });
-    K.$("#s-t").textContent = K.fmt(run.times[m], 3, { trim: true });
+    K.$("#time-out").textContent = "t = " + tText(run.times[m]) + " of " + tText(run.tEnd).trim();
+    K.$("#s-t").textContent = tText(run.times[m]).trim();
     K.$("#s-dx").textContent = K.fmt(run.dx, 3, { trim: true });
     K.$("#s-dt").textContent = K.fmt(run.dt, 3);
     K.$("#s-nu").textContent = K.fmt(run.nu, 3, { trim: true });
@@ -1799,6 +1832,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     K.$("#s-M-label").textContent = tzOn ? "Reflections cT/L" : "Modes";
     K.$("#s-M").textContent = tzOn ? K.fmt(tz.sol.info.reflections, 3, { trim: true }) : serUsable() ? String(ser.sr.M) : "…";
     showChecks();
+  }
+  /* a time with the digits of the run's end time, padded with figure spaces
+     to one width, so that the read-out keeps its size while the run plays */
+  function tText(t) {
+    var T = run ? run.tEnd : 1, d = K.clamp(2 - Math.floor(Math.log10(Math.max(T, 1e-12))), 0, 8);
+    var s = Math.max(0, t).toFixed(d), w = T.toFixed(d).length;
+    while (s.length < w) s = String.fromCharCode(0x2007) + s;
+    return s;
   }
   function setRow(m) { st.row = K.clamp(Math.round(m), 0, run ? run.rows : 0); renderTime(); }
 
