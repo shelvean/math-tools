@@ -2098,6 +2098,30 @@
       if (el && el.matches && el.matches("select")) track("select_change", { event_category: "interaction", event_label: el.id || labelFor(el), option: String(el.value).slice(0, 64) });
     }, true);
   }
+  /* The lite embed view (?embed=lite): the plots and the examples only. The checks card and the hints are
+     hidden by toolkit.css; here the examples move above the plots and every other control group folds
+     into one closed "Settings" disclosure under them. Nothing is removed, so the tool works as before. */
+  function initLite() {
+    var panel = document.querySelector(".k-panel"), stage = document.querySelector(".k-stage");
+    if (!panel || !stage) return;
+    document.documentElement.classList.add("lite");
+    var groups = K.$$(".k-group", panel).filter(function (g) { return g.parentNode === panel; });
+    var ex = groups.filter(function (g) { return g.querySelector(".k-chips"); })[0];
+    if (ex) {
+      ex.classList.add("k-litebar");
+      stage.insertBefore(ex, stage.firstChild);
+    }
+    var rest = groups.filter(function (g) { return g !== ex; });
+    if (!rest.length) return;
+    var more = document.createElement("details"), sum = document.createElement("summary"), body = document.createElement("div");
+    more.className = "k-more";
+    sum.textContent = "Settings";
+    body.className = "k-more-body";
+    panel.insertBefore(more, rest[0]);
+    more.appendChild(sum);
+    more.appendChild(body);
+    rest.forEach(function (g) { body.appendChild(g); });
+  }
   function initPage() {
     if (new URLSearchParams(location.search).has("embed")) {
       var v = new URLSearchParams(location.search).get("embed");
@@ -2113,6 +2137,7 @@
         tool.parentNode.insertBefore(row, tool.nextSibling);
       }
     }
+    if (document.documentElement.classList.contains("embed") && new URLSearchParams(location.search).get("embed") === "lite") initLite();
     initCite();
     K.$$("[data-feedback]").forEach(function (b) { b.addEventListener("click", function (e) { e.preventDefault(); openFeedback(); }); });
     initTracking();

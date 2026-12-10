@@ -8,7 +8,10 @@ with a ready-made embed snippet:
     <iframe src=".../tool.html?embed=1" ...></iframe>
     <p><a href=".../tool.html">Open <name> in a new tab</a></p>
 
-?embed=1 switches the tool into embed mode (see add_embed_mode.py). The
+?embed=1 switches the tool into embed mode (see add_embed_mode.py). Tools
+built on toolkit.js also have a lean view, ?embed=lite, which shows only the
+examples and the plots and folds the other controls into a closed Settings
+line; the page offers it as an option and marks those tools data-lite. The
 plain link underneath is the fallback for formats that cannot run
 interactive content (PDF and print exports) and for platforms that strip
 iframes.
@@ -41,7 +44,9 @@ def parse_catalog():
             href, name, desc = t.groups()
             if not os.path.exists(os.path.join(BASE, href)):
                 continue
-            tools.append({'href': href,
+            with open(os.path.join(BASE, href), encoding='utf-8') as fh:
+                lite = 'toolkit.js' in fh.read()
+            tools.append({'href': href, 'lite': lite,
                           'name': html.unescape(re.sub(r'<.*?>', '', name)).strip(),
                           'desc': desc.strip()})
         if tools:
@@ -158,11 +163,16 @@ BODY_TOP = r"""<body>
           scrolls inside it, so choose a height that shows the tool at its starting size. The code also adds an ordinary
           link under the frame. PDF and print exports cannot run interactive content, so readers of those versions still
           get a working link.</p>
+        <p>The tools under Partial Differential Equations also have a <strong>lean view</strong> that
+          shows only the examples and the plots. The checks and hints are hidden and the remaining controls fold into a
+          closed <em>Settings</em> line under the plots, so the tool fits a much shorter frame: 1000 px shows most of them
+          whole. Tick <strong>Lean view</strong> below to get those codes; tools without a lean view keep the full one.</p>
         <div class="box">
           <p>If Pressbooks removes the <code>&lt;iframe&gt;</code> when you save, your Pressbooks network may only accept embeds
             from approved sites. Ask your network administrator to allow <code>shelvean.github.io</code>.</p>
           <p>Any tool can also be embedded by hand: add <code>?embed=1</code> to its address, e.g.
-            <code>https://shelvean.github.io/math-tools/pendulum_simulator.html?embed=1</code>.</p>
+            <code>https://shelvean.github.io/math-tools/pendulum_simulator.html?embed=1</code>. For the lean view use
+            <code>?embed=lite</code>, e.g. <code>https://shelvean.github.io/math-tools/heat.html?embed=lite</code>.</p>
         </div>
       </section>
       <section id="options" class="wide" aria-labelledby="options-hd">
@@ -183,6 +193,7 @@ BODY_TOP = r"""<body>
             </select>
           </div>
           <label class="check"><input type="checkbox" id="fallback" checked> Include link below the frame</label>
+          <label class="check"><input type="checkbox" id="lean"> Lean view: plots and examples only, where available</label>
         </div>
         <p id="count" class="sr-only" aria-live="polite"></p>
         <p class="empty" id="empty">No tools match your search.</p>
@@ -203,6 +214,11 @@ BODY_BOTTOM = r"""    </div>
   var SITE = 'https://shelvean.github.io/math-tools/';
   var heightSel = document.getElementById('height');
   var fallback = document.getElementById('fallback');
+  var lean = document.getElementById('lean');
+  /* the embed address of a tool: the lean view when it is asked for and the tool has one */
+  function embedHref(tool) {
+    return tool.getAttribute('data-href') + '?embed=' + (lean.checked && tool.hasAttribute('data-lite') ? 'lite' : '1');
+  }
   var q = document.getElementById('q');
 
   function esc(s) {
@@ -212,7 +228,7 @@ BODY_BOTTOM = r"""    </div>
   function plainName(tool) { return tool.getAttribute('data-name').replace(/\\[()]/g, ''); }
   function snippet(tool) {
     var href = tool.getAttribute('data-href'), name = plainName(tool);
-    var code = '<iframe src="' + SITE + href + '?embed=1" title="' + esc(name) + ' (interactive tool)" ' +
+    var code = '<iframe src="' + SITE + embedHref(tool) + '" title="' + esc(name) + ' (interactive tool)" ' +
       'width="100%" height="' + heightSel.value + '" frameborder="0" loading="lazy" allowfullscreen></iframe>';
     if (fallback.checked) {
       code += '\n<p><a href="' + SITE + href + '" target="_blank" rel="noopener">Open the ' + esc(name.replace(/^The /, '')) +
@@ -225,11 +241,16 @@ BODY_BOTTOM = r"""    </div>
     tools.forEach(function (tool) {
       tool.querySelector('pre code').textContent = snippet(tool);
       var frame = tool.querySelector('.preview iframe');
-      if (frame) frame.height = heightSel.value;
+      if (frame) {
+        frame.height = heightSel.value;
+        if (frame.getAttribute('src') !== embedHref(tool)) frame.src = embedHref(tool);
+      }
+      tool.querySelector('a.ebtn').href = embedHref(tool);
     });
   }
   heightSel.addEventListener('change', refresh);
   fallback.addEventListener('change', refresh);
+  lean.addEventListener('change', refresh);
   refresh();
 
   function copyText(text, done) {
@@ -261,7 +282,7 @@ BODY_BOTTOM = r"""    </div>
       if (open) { box.innerHTML = ''; box.hidden = true; }
       else {
         var f = document.createElement('iframe');
-        f.src = tool.getAttribute('data-href') + '?embed=1';
+        f.src = embedHref(tool);
         f.title = 'Preview of the embedded ' + plainName(tool);
         f.height = heightSel.value; f.loading = 'lazy';
         box.appendChild(f); box.hidden = false;
@@ -301,7 +322,7 @@ def render(sections):
         for t in s['tools']:
             name = html.escape(t['name'], quote=True)
             out.append(
-                '          <li class="tool" data-href="%(href)s" data-name="%(name)s">\n'
+                '          <li class="tool" data-href="%(href)s" data-name="%(name)s"%(lite)s>\n'
                 '            <h3><a href="%(href)s">%(name)s</a></h3>\n'
                 '            <span class="what desc">%(desc)s</span>\n'
                 '            <pre aria-label="Embed code for %(name)s"><code></code></pre>\n'
@@ -311,7 +332,8 @@ def render(sections):
                 '              <a class="ebtn" href="%(href)s?embed=1" target="_blank" rel="noopener">Open embedded view &#8599;</a>\n'
                 '            </div>\n'
                 '            <div class="preview" hidden></div>\n'
-                '          </li>\n' % {'href': html.escape(t['href'], quote=True), 'name': name, 'desc': t['desc']})
+                '          </li>\n' % {'href': html.escape(t['href'], quote=True), 'name': name, 'desc': t['desc'],
+                                                'lite': ' data-lite' if t['lite'] else ''})
         out.append('        </ul>\n      </section>\n')
     out.append(BODY_BOTTOM)
     return ''.join(out)
