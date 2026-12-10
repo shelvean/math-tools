@@ -87,8 +87,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
           <button type="button" class="k-btn icon" data-act="step" aria-label="One sweep"></button>
           <button type="button" class="k-btn icon" data-act="reset" aria-label="Back to the start guess"></button>
           <span class="k-time" id="sweep-out"></span>
+          <div class="k-seg small" id="seg-dim" aria-label="The plate is drawn" style="flex:none;margin:0 0 0 .35rem"><button data-value="flat" aria-checked="true" style="flex:none">Flat</button><button data-value="3d" style="flex:none">3D</button></div>
         </div>
         <p class="k-flag" id="flag" role="status" hidden></p>
+        <p class="k-figfoot" id="plate-foot" hidden>The values as a surface over the plate, with the height scaled to the range of the color bar. Drag, or use the arrow keys, to turn it.</p>
       </figure>
 
       <figure class="k-fig" id="fig-conv">
@@ -233,6 +235,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       <h2>Things to try</h2>
       <ul>
         <li>In <b>Warm edge</b>, press play with <b>Jacobi</b> and switch the plate to <b>Error</b>. Within a few dozen sweeps the error is one smooth bump, and from then on it shrinks by \(\rho_J\) per sweep. Choose <b>Gauss–Seidel</b> and play again: the same bump, shrinking twice as fast.</li>
+        <li>Switch the plate from <b>Flat</b> to <b>3D</b>, press back to the start and then play. The side values hold the edge of the surface in place while each sweep pulls the inside toward the solution, like a membrane settling on a frame. Drag to turn it.</li>
         <li>Choose <b>SOR</b> and switch <b>Error against sweeps</b> to <b>ω</b>. Move \(\omega\): each run leaves a dot at its measured rate, and the dots trace the theory curve down to its corner at \(\omega^*\).</li>
         <li>Double \(N\). Jacobi and Gauss–Seidel need about four times as many sweeps, SOR at \(\omega^*\) about twice as many, while the discretization error falls by four.</li>
         <li>Open <b>Slow Jacobi</b>. Jacobi would need about 24,500 sweeps on this tall plate, more than the cap of 20,000; the checks then extrapolate from the measured rate.</li>
@@ -779,7 +782,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   var P = { a: 1.6, b: 1 };           /* names the formulas may use besides x and y */
   var NAMES = { J: "Jacobi", GS: "Gauss–Seidel", SOR: "SOR" };
   var METHODS = ["J", "GS", "SOR"];
-  var st = { method: "J", N: 32, omega: 1.769, atOpt: true, tolExp: 8, view: "u", conv: "k", bNom: 1 };
+  var st = { method: "J", N: 32, omega: 1.769, atOpt: true, tolExp: 8, view: "u", conv: "k", bNom: 1, dim: "flat" };
   var problemKey = 0, ctx = null, live = null, liveVer = 0, convVer = 0;
 
   var SCI = { sciBelow: -3 };
@@ -1306,8 +1309,128 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     }
     c.restore();
   }
+  /* -------------------------------------------------------------------
+     The plate as a surface z = value over the rectangle
+     ------------------------------------------------------------------- */
+  /* Painted cell by cell from the back to the front, which hides what lies
+     behind a rise without sorting: in a parallel projection a cell can only
+     be covered by cells nearer the eye in both grid directions. The level
+     curves and the edge of the plate are stroked with their cells, so they
+     are hidden in the same way. A grid finer than SURF cells across is
+     drawn at every second or third node. */
+  var SURF = 96, view3 = { az: -0.6, el: 0.58 }, dragAt = null;
+  function drawSurface(P, c) {
+    var G = ctx.G, a = G.a, b = G.b, pal = P.pal, d = viewData();
+    P.o.pad = { l: 14, t: 26, r: 74, b: 10 };
+    P.begin();
+    var r = P.r, cx = 0.5 * a, cy = 0.5 * b, R = 0.5 * Math.hypot(a, b), zmax = 0.16 * Math.max(a, b);
+    var ca = Math.cos(view3.az), sa = Math.sin(view3.az), se = Math.sin(view3.el), ce = Math.cos(view3.el);
+    /* the scale fits the circle around the plate, so turning never clips it or changes its size; tilting does */
+    var sc = Math.min((r.x1 - r.x0) / (2 * R), (r.y1 - r.y0) / (2 * (R * se + zmax * ce)));
+    var X0 = 0.5 * (r.x0 + r.x1), Y0 = 0.5 * (r.y0 + r.y1);
+    var data = d.data, nx = G.nx, N = G.N, M = G.M, h = G.h, lo = d.lo, span = d.hi - d.lo || 1, mid = 0.5 * (d.lo + d.hi);
+    var stride = Math.max(1, Math.ceil(Math.max(N, M) / SURF)), zs = 2 * zmax / span, lut = K.cmap(d.map).lut;
+    var levels = d.levels, lcol = lineColor(d), nl = levels.length, grid = stride === 1 && Math.max(N, M) <= 40;
+    var edge = pal.ink, mesh = K.alpha(pal.ink, pal.dark ? 0.2 : 0.14);
+    /* light from the upper left, fixed to the eye and not to the plate */
+    var lu = -0.42, lv = -0.36, lz = 0.83;
+    var px = new Float64Array(4), py = new Float64Array(4), pf = new Float64Array(4);
+    function put(n, i, j) {
+      var f = data[j * nx + i], x = i * h - cx, y = j * h - cy, u = x * ca + y * sa, w = -x * sa + y * ca;
+      var fz = f < d.lo ? d.lo : f > d.hi ? d.hi : f;
+      px[n] = X0 + sc * u; py[n] = Y0 - sc * (w * se + zs * (fz - mid) * ce); pf[n] = f;
+    }
+    /* columns and rows of cells, each from a node to the next one drawn */
+    var is = [], js = [], q;
+    for (q = 0; q < N; q += stride) is.push(q);
+    for (q = 0; q < M; q += stride) js.push(q);
+    if (-sa > 0) is.reverse();
+    if (ca > 0) js.reverse();
+    c.save();
+    c.lineJoin = "round"; c.lineCap = "round";
+    for (var jj = 0; jj < js.length; jj++) {
+      var j0 = js[jj], j1 = Math.min(M, j0 + stride);
+      for (var ii = 0; ii < is.length; ii++) {
+        var i0 = is[ii], i1 = Math.min(N, i0 + stride);
+        put(0, i0, j0); put(1, i1, j0); put(2, i1, j1); put(3, i0, j1);
+        var mean = 0.25 * (pf[0] + pf[1] + pf[2] + pf[3]);
+        var gx = zs * ((pf[1] + pf[2]) - (pf[0] + pf[3])) / (2 * (i1 - i0) * h), gy = zs * ((pf[2] + pf[3]) - (pf[0] + pf[1])) / (2 * (j1 - j0) * h);
+        var gu = gx * ca + gy * sa, gv = -gx * sa + gy * ca, shade = 1 + 0.5 * ((-gu * lu - gv * lv + lz) / Math.sqrt(gx * gx + gy * gy + 1) - lz);
+        var tt = (mean - lo) / span, kk = 3 * Math.round((tt < 0 ? 0 : tt > 1 ? 1 : tt) * 255);
+        var cr = lut[kk], cg = lut[kk + 1], cb = lut[kk + 2];
+        if (shade < 1) { shade = shade < 0.5 ? 0.5 : shade; cr *= shade; cg *= shade; cb *= shade; }
+        else { shade = shade > 1.25 ? 0.25 : shade - 1; cr += (255 - cr) * shade; cg += (255 - cg) * shade; cb += (255 - cb) * shade; }
+        var col = "rgb(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + ")";
+        c.beginPath(); c.moveTo(px[0], py[0]); c.lineTo(px[1], py[1]); c.lineTo(px[2], py[2]); c.lineTo(px[3], py[3]); c.closePath();
+        c.fillStyle = col; c.fill();
+        c.lineWidth = grid ? 0.7 : 0.8; c.strokeStyle = grid ? mesh : col; c.stroke();
+        /* level curves across the cell */
+        if (nl) {
+          var fmin = Math.min(pf[0], pf[1], pf[2], pf[3]), fmax = Math.max(pf[0], pf[1], pf[2], pf[3]);
+          for (var li = 0; li < nl; li++) {
+            var lev = levels[li];
+            if (lev <= fmin || lev >= fmax) continue;
+            var m = 0, ex0 = 0, ey0 = 0, ex1 = 0, ey1 = 0;
+            for (var e = 0; e < 4; e++) {
+              var e2 = (e + 1) & 3, fa = pf[e] - lev, fb = pf[e2] - lev;
+              if (fa * fb < 0 || (fa === 0 && fb !== 0)) {
+                var t = fa / (fa - fb), ex = px[e] + t * (px[e2] - px[e]), ey = py[e] + t * (py[e2] - py[e]);
+                if (m === 0) { ex0 = ex; ey0 = ey; } else if (m === 1) { ex1 = ex; ey1 = ey; }
+                m++;
+              }
+            }
+            if (m === 2) { c.beginPath(); c.moveTo(ex0, ey0); c.lineTo(ex1, ey1); c.lineWidth = 0.9; c.strokeStyle = lcol(lev); c.stroke(); }
+          }
+        }
+        /* the edge of the plate, where the side values are held */
+        if (i0 === 0 || j0 === 0 || i1 === N || j1 === M) {
+          c.beginPath();
+          if (j0 === 0) { c.moveTo(px[0], py[0]); c.lineTo(px[1], py[1]); }
+          if (i1 === N) { c.moveTo(px[1], py[1]); c.lineTo(px[2], py[2]); }
+          if (j1 === M) { c.moveTo(px[2], py[2]); c.lineTo(px[3], py[3]); }
+          if (i0 === 0) { c.moveTo(px[3], py[3]); c.lineTo(px[0], py[0]); }
+          c.lineWidth = 1.3; c.strokeStyle = edge; c.stroke();
+        }
+      }
+    }
+    c.restore();
+    /* which way x and y point, at the lower left */
+    var ox = r.x0 + 30, oy = r.y1 - 24, len = 22;
+    c.save();
+    c.lineWidth = 1.2; c.strokeStyle = pal.faint;
+    c.beginPath();
+    c.moveTo(ox, oy); c.lineTo(ox + len * ca, oy + len * sa * se);
+    c.moveTo(ox, oy); c.lineTo(ox + len * sa, oy - len * ca * se);
+    c.stroke();
+    c.restore();
+    K.text(c, "$x$", ox + (len + 9) * ca, oy + (len + 9) * sa * se, { size: 12, color: pal.faint, align: "center" });
+    K.text(c, "$y$", ox + (len + 9) * sa, oy - (len + 9) * ca * se, { size: 12, color: pal.faint, align: "center" });
+    var cbt = K.ticks(d.lo, d.hi, Math.max(2, Math.round((r.y1 - r.y0) / 50))), cbs = cbt.length > 1 ? cbt[1] - cbt[0] : d.hi - d.lo;
+    P.colorbar({ map: d.map, lo: d.lo, hi: d.hi, label: d.label, ticks: cbt, fmt: function (v) { return K.tickText(v, cbs, false); } });
+    var what = st.view === "u" ? "Temperature" : st.view === "err" ? "Iteration error" : "Residual";
+    P.cv.setAttribute("aria-label", what + " on the " + fmtX(a) + " by " + fmtX(b) + " plate after " + count(live.k) + " " + NAMES[live.m] +
+      " sweeps, drawn as a surface over the plate; " + (st.view === "u" ? "heights from " + K.fmt(d.lo, 3) + " to " + K.fmt(d.hi, 3) : "largest size " + K.fmt(d.big, 3)) +
+      ". Drag or use the arrow keys to turn it.");
+  }
+  /* turning the surface: drag, or the arrow keys once the figure has focus */
+  function turnBy(daz, del) {
+    view3.az += daz;
+    view3.el = K.clamp(view3.el + del, 0.18, 1.5);
+    platePlot.invalidate();
+  }
+  function surfacePointer(ev, P) {
+    if (ev.type === "down") {
+      dragAt = [ev.px, ev.py];
+      try { P.cv.setPointerCapture(ev.e.pointerId); } catch (err) {}
+    } else if (ev.type === "move" && dragAt && ev.buttons) {
+      turnBy(-(ev.px - dragAt[0]) * 0.01, (ev.py - dragAt[1]) * 0.008);
+      dragAt = [ev.px, ev.py];
+    } else if (ev.type !== "move") dragAt = null;
+  }
+
   function drawPlate(P, c) {
     if (!ctx || ctx.bad || !live) { P.cv.setAttribute("aria-label", "No plate to show: the problem needs attention."); return; }
+    if (st.dim === "3d") return drawSurface(P, c);
     var G = ctx.G, a = G.a, b = G.b, pal = P.pal;
     var l0 = 50, r0 = 74, t0 = 22, b0 = 40, aw = Math.max(40, P.W - l0 - r0), ah = Math.max(40, P.H - t0 - b0);
     var sc = Math.min(aw / a, ah / b), pw = sc * a, ph = sc * b, padL = l0 + 0.5 * (aw - pw), padT = t0 + 0.5 * (ah - ph);
@@ -1335,6 +1458,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       " sweeps; " + (st.view === "u" ? "colors from " + K.fmt(d.lo, 3) + " to " + K.fmt(d.hi, 3) : "largest size " + K.fmt(d.big, 3)) + ".");
   }
   function platePointer(ev, P) {
+    if (st.dim === "3d" && ctx && !ctx.bad && live) { plateTip.hide(); return surfacePointer(ev, P); }
     if (!ctx || ctx.bad || !live || ev.type === "leave" || !ev.inside) { plateTip.hide(); return; }
     var G = ctx.G, i = Math.round(K.clamp(ev.x / G.h, 0, G.N)), j = Math.round(K.clamp(ev.y / G.h, 0, G.M)), k = j * G.nx + i, nx = G.nx;
     var inside = i > 0 && j > 0 && i < G.N && j < G.M, U = live.U, sr = ctx.series;
@@ -1644,6 +1768,23 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     renderAll();
   });
   K.ui.seg("#seg-view", function (v) { st.view = v; titles(); platePlot.render(); });
+  K.ui.seg("#seg-dim", function (v) {
+    var cv = platePlot.cv, on = v === "3d";
+    st.dim = v; dragAt = null;
+    cv.classList.toggle("k-drag", on);
+    cv.style.cursor = on ? "grab" : "";
+    if (on) cv.setAttribute("tabindex", "0"); else cv.removeAttribute("tabindex");
+    K.$("#plate-foot").hidden = !on;
+    plateTip.hide();
+    platePlot.render();
+  });
+  platePlot.cv.addEventListener("keydown", function (e) {
+    if (st.dim !== "3d") return;
+    var step = { ArrowLeft: [0.12, 0], ArrowRight: [-0.12, 0], ArrowUp: [0, -0.08], ArrowDown: [0, 0.08] }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    turnBy(step[0], step[1]);
+  });
   K.ui.seg("#seg-conv", function (v) { st.conv = v; legends(); titles(); convPlot.render(); });
 
   /* examples, each chosen to show one behavior clearly */
