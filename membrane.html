@@ -79,7 +79,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   <div class="k-tool">
     <div class="k-stage">
       <figure class="k-fig" id="fig-mode">
-        <div class="k-fighead"><p class="k-figtitle" id="mode-title">Mode</p><span class="k-figsub" id="mode-sub"></span></div>
+        <div class="k-fighead"><p class="k-figtitle" id="mode-title">Mode</p><span class="k-figsub" id="mode-sub" style="margin-left:auto"></span>
+          <div class="k-seg small" id="seg-dim" aria-label="The mode is drawn"><button data-value="flat" aria-checked="true">Flat</button><button data-value="3d">3D</button></div></div>
         <canvas id="cv-mode" role="img" aria-label="The selected mode of the membrane"></canvas>
         <div class="k-transport" id="transport">
           <button type="button" class="k-btn icon primary" data-act="play" aria-label="Play"></button>
@@ -87,6 +88,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
           <span class="k-time" id="mode-out"></span>
         </div>
         <p class="k-flag" id="flag" role="status" hidden></p>
+        <p class="k-figfoot" id="mode-foot" hidden>The membrane as a surface, with its height exaggerated. Drag, or use the arrow keys, to turn it.</p>
       </figure>
 
       <div class="k-row2">
@@ -217,6 +219,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       <h2>Things to try</h2>
       <ul>
         <li>Open <b>Drum</b> and move the mode slider to 2 and 3: \(J_1\) times \(\cos\theta\) and \(\sin\theta\), one double eigenvalue. Press <b>Play</b>: the nodal diameter stays still while the two halves swing in opposite directions.</li>
+        <li>Switch the mode from <b>Flat</b> to <b>3D</b> and drag to turn the surface. Press <b>Play</b>: the membrane swings up and down while its nodal lines, in ink, stay at rest in the plane of the rim.</li>
         <li>In <b>Square of side π</b> every eigenvalue is a whole number. Modes 31 to 33 share \(\lambda = 50\); mode 32, \(\sin 5x\sin 5y\), is a checkerboard of 25 nodal domains.</li>
         <li>Open <b>L-shaped drum</b>. Its first eigenvalue is close to 9.6397, the value Fox, Henrici and Moler computed. Move <b>Points across</b> and watch the order check stay below 2: the corner at the origin slows the convergence.</li>
         <li>In <b>Rounded triangle</b>, mode 7 is odd under all three mirrors of the shape, so its exact nodal lines are the three mirror lines, crossing at the center and cutting it into 6 nodal domains. The grid keeps only the mirror in the \(x\)-axis, and its small error opens the crossing into the two branches of a hyperbola: the drawing and the count show 4 domains on every grid the slider offers.</li>
@@ -269,7 +272,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 
   /* names the reader's formulas may use besides their variables */
   var P = {};
-  var st = { kind: "polar", a: 1.5, b: 1, rad: 1, R: 1.05, N: 80, mode: 8, view: "count" };
+  var st = { kind: "polar", a: 1.5, b: 1, rad: 1, R: 1.05, N: 80, mode: 8, view: "count", dim: "flat" };
 
   /* ===================================================================
      The grid and the matrix
@@ -1328,9 +1331,176 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   }
 
   var playing = false, tPlay = 0, blockCache = { key: "", S: null };
+
+  /* -------------------------------------------------------------------
+     The mode as a surface z = φ(x, y) over the membrane
+     ------------------------------------------------------------------- */
+  /* the mode and the shape function at the nodes of a square lattice that
+     covers the box of the shape with one cell to spare on every side, so
+     that the outermost nodes lie outside: node (i, j) is at
+     x = x0 + i d, y = y1 − j d. The lattice has `across` cells along the
+     longer side: fewer while the surface moves, to keep the motion smooth */
+  var SURF = 104, SURF_MOVING = 72, surfCache = { key: "", M: null }, view3 = { az: -0.55, el: 0.6 };
+  function surfaceMesh(k, across) {
+    var key = srcTag() + "|" + k + "|" + across;
+    if (surfCache.key === key) return surfCache.M;
+    var bx = sh.box, bw = bx[1] - bx[0], bh = bx[3] - bx[2], d = Math.max(bw, bh) / across;
+    var nx = Math.ceil(bw / d - 1e-9) + 3, ny = Math.ceil(bh / d - 1e-9) + 3, x0 = bx[0] - d, y1 = bx[3] + d;
+    var S = sampleBlock(k, nx, ny, x0 - 0.5 * d, y1 + 0.5 * d, d), sv = new Float32Array(nx * ny), q = 0;
+    for (var j = 0; j < ny; j++) for (var i = 0; i < nx; i++) { var v = sh.s(x0 + i * d, y1 - j * d); sv[q++] = isFinite(v) ? v : NaN; }
+    surfCache = { key: key, M: { nx: nx, ny: ny, d: d, x0: x0, y1: y1, v: S.v, hi: S.hi, s: sv } };
+    return surfCache.M;
+  }
+  /* Painted cell by cell from the back to the front, which hides what lies
+     behind a hump without sorting: in a parallel projection a cell can only
+     be covered by cells nearer the eye in both lattice directions. A cell
+     cut by the boundary keeps the part inside, found by linear interpolation
+     of the shape function along its edges; the mode is zero there. The rim
+     and the nodal lines are stroked cell by cell too, so they are hidden in
+     the same way. */
+  function drawSurface(P, ctx) {
+    var pal = P.pal, k = st.mode - 1, have = k < modeCount();
+    P.o.pad = { l: 14, t: 26, r: 64, b: 10 };
+    P.begin();
+    var r = P.r, bx = sh.box, bw = bx[1] - bx[0], bh = bx[3] - bx[2], cx = 0.5 * (bx[0] + bx[1]), cy = 0.5 * (bx[2] + bx[3]);
+    var ca = Math.cos(view3.az), sa = Math.sin(view3.az), se = Math.sin(view3.el), ce = Math.cos(view3.el);
+    /* the scale fits the circle around the shape, so turning never clips it or changes its size; tilting does */
+    var R = 0, zmax = 0.17 * Math.max(bw, bh);
+    sh.loops.forEach(function (L) { for (var q = 0; q < L.length; q += 2) R = Math.max(R, Math.hypot(L[q] - cx, L[q + 1] - cy)); });
+    if (!(R > 0)) R = 0.5 * Math.hypot(bw, bh);
+    var sc = Math.min((r.x1 - r.x0) / (2 * R), (r.y1 - r.y0) / (2 * (R * se + zmax * ce)));
+    var X0 = 0.5 * (r.x0 + r.x1), Y0 = 0.5 * (r.y0 + r.y1);
+    var cv = P.cv;
+    if (!have) {
+      /* no mode yet: the outline lying flat */
+      ctx.save(); ctx.beginPath();
+      sh.loops.forEach(function (L) {
+        for (var q = 0; q < L.length; q += 2) {
+          var u = (L[q] - cx) * ca + (L[q + 1] - cy) * sa, w = -(L[q] - cx) * sa + (L[q + 1] - cy) * ca;
+          if (q) ctx.lineTo(X0 + sc * u, Y0 - sc * w * se); else ctx.moveTo(X0 + sc * u, Y0 - sc * w * se);
+        }
+        ctx.closePath();
+      });
+      ctx.lineWidth = 1.4; ctx.strokeStyle = pal.ink; ctx.stroke(); ctx.restore();
+      if (job || !res) K.text(ctx, "…", X0, Y0, { size: 22, color: pal.faint, align: "center" });
+      cv.setAttribute("aria-label", "The outline of the membrane; its modes are being computed.");
+      return;
+    }
+    var M = surfaceMesh(k, playing || dragAt ? SURF_MOVING : SURF), nx = M.nx, ny = M.ny, d = M.d, V = M.v, Sv = M.s, amp = playing ? Math.cos(tPlay) : 1;
+    var zs = zmax / M.hi * amp, cs = 0.5 * amp / M.hi, lut = K.cmap("tide").lut;
+    /* light from the upper left, fixed to the eye and not to the membrane */
+    var lu = -0.42, lv = -0.36, lz = 0.83, flat = lz;
+    var px = new Float64Array(8), py = new Float64Array(8), pf = new Float64Array(8), cut = new Uint8Array(8);
+    var cxs = new Float64Array(4), cys = new Float64Array(4), cf = new Float64Array(4), csv = new Float64Array(4);
+    var rim = pal.ink, nodal = K.alpha(pal.ink, pal.dark ? 0.8 : 0.72);
+    var iFar = -sa > 0 ? nx - 2 : 0, iStep = -sa > 0 ? -1 : 1, jFar = -ca > 0 ? ny - 2 : 0, jStep = -ca > 0 ? -1 : 1;
+    function put(n, x, y, f, isCut) {
+      var u = (x - cx) * ca + (y - cy) * sa, w = -(x - cx) * sa + (y - cy) * ca;
+      px[n] = X0 + sc * u; py[n] = Y0 - sc * (w * se + zs * f * ce); pf[n] = f; cut[n] = isCut;
+    }
+    ctx.save();
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    for (var jj = 0, j = jFar; jj < ny - 1; jj++, j += jStep) {
+      for (var ii = 0, i = iFar; ii < nx - 1; ii++, i += iStep) {
+        var q0 = j * nx + i, q1 = q0 + 1, q2 = q1 + nx, q3 = q0 + nx;
+        csv[0] = Sv[q0]; csv[1] = Sv[q1]; csv[2] = Sv[q2]; csv[3] = Sv[q3];
+        var nin = (csv[0] > 0) + (csv[1] > 0) + (csv[2] > 0) + (csv[3] > 0);
+        if (!nin) continue;
+        var xa = M.x0 + i * d, ya = M.y1 - j * d;
+        cxs[0] = xa; cys[0] = ya; cxs[1] = xa + d; cys[1] = ya; cxs[2] = xa + d; cys[2] = ya - d; cxs[3] = xa; cys[3] = ya - d;
+        cf[0] = V[q0]; cf[1] = V[q1]; cf[2] = V[q2]; cf[3] = V[q3];
+        var n = 0, a, b, t;
+        for (a = 0; a < 4; a++) {
+          b = (a + 1) & 3;
+          var ina = csv[a] > 0, inb = csv[b] > 0;
+          if (ina) put(n++, cxs[a], cys[a], cf[a], 0);
+          if (ina !== inb) {
+            t = isFinite(csv[a]) && isFinite(csv[b]) ? csv[a] / (csv[a] - csv[b]) : 0.5;
+            put(n++, cxs[a] + t * (cxs[b] - cxs[a]), cys[a] + t * (cys[b] - cys[a]), 0, 1);
+          }
+        }
+        if (n < 3) continue;
+        /* color from the mean height, shaded by the slope of the cell */
+        var mean = 0;
+        for (a = 0; a < n; a++) mean += pf[a];
+        mean /= n;
+        var gx = zs * ((cf[1] + cf[2]) - (cf[0] + cf[3])) / (2 * d), gy = zs * ((cf[0] + cf[1]) - (cf[3] + cf[2])) / (2 * d);
+        var gu = gx * ca + gy * sa, gv = -gx * sa + gy * ca, dot = (-gu * lu - gv * lv + lz) / Math.sqrt(gx * gx + gy * gy + 1);
+        var shade = 1 + 0.5 * (dot - flat);
+        var tt = 0.5 + cs * mean, kk = 3 * Math.round((tt < 0 ? 0 : tt > 1 ? 1 : tt) * 255);
+        var cr = lut[kk], cg = lut[kk + 1], cb = lut[kk + 2];
+        if (shade < 1) { shade = shade < 0.5 ? 0.5 : shade; cr *= shade; cg *= shade; cb *= shade; }
+        else { shade = shade > 1.25 ? 0.25 : shade - 1; cr += (255 - cr) * shade; cg += (255 - cg) * shade; cb += (255 - cb) * shade; }
+        var col = "rgb(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + ")";
+        ctx.beginPath(); ctx.moveTo(px[0], py[0]);
+        for (a = 1; a < n; a++) ctx.lineTo(px[a], py[a]);
+        ctx.closePath();
+        ctx.fillStyle = col; ctx.fill();
+        ctx.lineWidth = 0.8; ctx.strokeStyle = col; ctx.stroke();
+        /* the nodal line across the cell: where the mode changes sign along its sides */
+        var m = 0, ex0 = 0, ey0 = 0, ex1 = 0, ey1 = 0;
+        for (a = 0; a < n; a++) {
+          b = a + 1 === n ? 0 : a + 1;
+          if (pf[a] * pf[b] < 0) {
+            t = pf[a] / (pf[a] - pf[b]);
+            var ex = px[a] + t * (px[b] - px[a]), ey = py[a] + t * (py[b] - py[a]);
+            if (m === 0) { ex0 = ex; ey0 = ey; } else if (m === 1) { ex1 = ex; ey1 = ey; }
+            m++;
+          }
+        }
+        if (m === 2) {
+          ctx.beginPath(); ctx.moveTo(ex0, ey0); ctx.lineTo(ex1, ey1);
+          ctx.lineWidth = 1.1; ctx.strokeStyle = nodal; ctx.stroke();
+        }
+        /* the rim: the side of the cell that lies along the boundary */
+        if (nin < 4) {
+          for (a = 0; a < n; a++) {
+            b = a + 1 === n ? 0 : a + 1;
+            if (cut[a] && cut[b]) {
+              ctx.beginPath(); ctx.moveTo(px[a], py[a]); ctx.lineTo(px[b], py[b]);
+              ctx.lineWidth = 1.4; ctx.strokeStyle = rim; ctx.stroke();
+            }
+          }
+        }
+      }
+    }
+    ctx.restore();
+    /* which way x and y point, at the lower left */
+    var ox = r.x0 + 30, oy = r.y1 - 24, len = 22;
+    ctx.save();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = pal.faint;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy); ctx.lineTo(ox + len * ca, oy + len * sa * se);
+    ctx.moveTo(ox, oy); ctx.lineTo(ox + len * sa, oy - len * ca * se);
+    ctx.stroke();
+    ctx.restore();
+    K.text(ctx, "$x$", ox + (len + 9) * ca, oy + (len + 9) * sa * se, { size: 12, color: pal.faint, align: "center" });
+    K.text(ctx, "$y$", ox + (len + 9) * sa, oy - (len + 9) * ca * se, { size: 12, color: pal.faint, align: "center" });
+    P.colorbar({ map: "tide", lo: -M.hi, hi: M.hi, label: "$φ$" });
+    cv.setAttribute("aria-label", "Mode " + st.mode + " of the membrane, λ = " + K.fmt(lamOf(k), 5) +
+      ", drawn as a surface over the membrane with its nodal lines in ink. Drag or use the arrow keys to turn it.");
+  }
+  /* turning the surface: drag, or the arrow keys once the figure has focus */
+  var dragAt = null;
+  function turnBy(daz, del) {
+    view3.az += daz;
+    view3.el = K.clamp(view3.el + del, 0.18, 1.5);
+    modePlot.invalidate();
+  }
+  function surfacePointer(ev, P) {
+    if (ev.type === "down") {
+      dragAt = [ev.px, ev.py];
+      try { P.cv.setPointerCapture(ev.e.pointerId); } catch (err) {}
+    } else if (ev.type === "move" && dragAt && ev.buttons) {
+      turnBy(-(ev.px - dragAt[0]) * 0.01, (ev.py - dragAt[1]) * 0.008);
+      dragAt = [ev.px, ev.py];
+    } else if (ev.type !== "move" && dragAt) { dragAt = null; modePlot.invalidate(); }   /* redraw at rest, on the fine lattice */
+  }
+
   function drawMode(P, ctx) {
     var pal = P.pal;
     if (!sh || sh.bad) { P.cv.setAttribute("aria-label", "No shape to draw."); return; }
+    if (st.dim === "3d") return drawSurface(P, ctx);
     var sc = fitView(P, sh.box), r = P.r, k = st.mode - 1, have = k < modeCount();
     var tx = function (x) { return P.X(x); }, ty = function (y) { return P.Y(y); };
     var X0 = Math.floor(r.x0), Y0 = Math.floor(r.y0), w = Math.ceil(r.x1) - X0, hgt = Math.ceil(r.y1) - Y0;
@@ -1359,6 +1529,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       ", in a diverging color map with its nodal lines in ink." : "The outline of the membrane; its modes are being computed.");
   }
   function modePointer(ev, P) {
+    if (st.dim === "3d") { modeTip.hide(); return surfacePointer(ev, P); }
     if (ev.type === "leave" || !sh || sh.bad || !ev.inside || !(sh.s(ev.x, ev.y) > 0)) { modeTip.hide(); return; }
     var k = st.mode - 1, txt = "x = " + K.fmt(ev.x, 3, { trim: true }) + " · y = " + K.fmt(ev.y, 3, { trim: true });
     if (k < modeCount()) {
@@ -1722,6 +1893,23 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     onInput: function (v) { if (v !== st.N) { st.N = v; gridChanged(); } }
   });
   K.ui.seg("#seg-view", function (v) { st.view = v; legends(); countPlot.render(); });
+  K.ui.seg("#seg-dim", function (v) {
+    var cv = modePlot.cv, on = v === "3d";
+    st.dim = v; dragAt = null;
+    cv.classList.toggle("k-drag", on);
+    cv.style.cursor = on ? "grab" : "";
+    if (on) cv.setAttribute("tabindex", "0"); else cv.removeAttribute("tabindex");
+    K.$("#mode-foot").hidden = !on;
+    modeTip.hide();
+    modePlot.render();
+  });
+  modePlot.cv.addEventListener("keydown", function (e) {
+    if (st.dim !== "3d") return;
+    var step = { ArrowLeft: [0.12, 0], ArrowRight: [-0.12, 0], ArrowUp: [0, -0.08], ArrowDown: [0, 0.08] }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    turnBy(step[0], step[1]);
+  });
   function unpress() { K.$$("#presets .k-chip").forEach(function (b) { b.setAttribute("aria-pressed", "false"); }); }
 
   /* examples, each chosen to show one thing clearly */
