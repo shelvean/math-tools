@@ -214,7 +214,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       <h2>Finite elements, Bernstein–Bézier elements and a spectral method</h2>
       <p>The other three methods are Galerkin methods. Multiply \(-\Delta\varphi = \lambda\varphi\) by a function \(v\) that vanishes on the boundary and integrate by parts: \(\int_\Omega \nabla\varphi\cdot\nabla v\,dA = \lambda\int_\Omega \varphi\,v\,dA\). Ask for this only within a finite set of functions \(\psi_1, \ldots, \psi_n\) that vanish on the boundary, with \(\varphi = \sum_i x_i\psi_i\), and it becomes</p>
       \[ Kx = \lambda Mx, \qquad K_{ij} = \int_\Omega \nabla\psi_i\cdot\nabla\psi_j\,dA, \qquad M_{ij} = \int_\Omega \psi_i\,\psi_j\,dA. \]
-      <p>The stiffness matrix \(K\) and the mass matrix \(M\) are symmetric and positive definite. The tool factors \(M = LL^{\mathsf T}\) and gives \(L^{-1}KL^{-\mathsf T}\), which has the same eigenvalues, to the Lanczos iteration described above. The eigenvalues are the stationary values of the Rayleigh quotient \(\int|\nabla\varphi|^2 / \int\varphi^2\) over the chosen functions, so when all of them vanish outside the membrane, each computed eigenvalue lies above the exact one. The methods differ only in the functions \(\psi_i\). For the drawing and for counting nodal domains, each mode is sampled at the nodes of the grid with \(N\) points across.</p>
+      <p>The stiffness matrix \(K\) and the mass matrix \(M\) are symmetric and positive definite. The tool factors \(M = LL^{\mathsf T}\) and gives \(L^{-1}KL^{-\mathsf T}\), which has the same eigenvalues, to the Lanczos iteration described above. The eigenvalues are the stationary values of the Rayleigh quotient \(\int|\nabla\varphi|^2 / \int\varphi^2\) over the chosen functions, so when all of them vanish outside the membrane, each computed eigenvalue lies above the exact one. The methods differ only in the functions \(\psi_i\). For counting nodal domains and for the twelve small pictures, each mode is sampled at the nodes of the grid with \(N\) points across.</p>
+      <p id="drawing">The large picture is drawn by the graphics card where the browser has WebGL 2. The exact modes, and the modes of the Bernstein–Bézier and the spectral methods, are evaluated from their own formulas and polynomials on a lattice 256 cells across; the modes of the grid and of the linear elements are taken at the grid nodes. At each pixel the mode is the cubic spline through these values, which has continuous second derivatives. A nodal line is drawn where \(|\varphi| / |\nabla\varphi|\), the distance to the zero set to first order, is below half the width of the line. In <b>3D</b> the surface has 256 cells each way and is lit from the upper left by the gradient of the same spline. Without WebGL 2 the tool draws on the canvas instead: flat-colored cells in 3D and straight pieces of nodal line. On a computer without a graphics card it also does so while the picture moves.</p>
       <p><b>Finite elements.</b> A lattice with \(N\) cells along the longer side of the box is cut into triangles, with the diagonals alternating. A lattice point within 0.3 of an edge length from the boundary is moved onto it, and the triangles that still cross the boundary are cut there, so no triangle is thin and every boundary vertex lies on the boundary. The functions are continuous and linear on each triangle, one for each inside vertex. The eigenvalues converge at second order, like those of the grid, but from above. On the disk of radius 1 with \(N = 80\) (4937 unknowns) the relative error of \(\lambda_1\) is \(2.9\times10^{-4}\), and the largest over the first 12 eigenvalues is \(3.2\times10^{-3}\).</p>
       <p><b>Bernstein–Bézier elements.</b> On a triangle with barycentric coordinates \((\lambda_1, \lambda_2, \lambda_3)\), the polynomials of degree \(d\) have the Bernstein basis</p>
       \[ B^d_{ijk} = \frac{d!}{i!\,j!\,k!}\,\lambda_1^i\,\lambda_2^j\,\lambda_3^k, \qquad i + j + k = d, \qquad p = \sum_{i+j+k=d} c_{ijk}\,B^d_{ijk}. \]
@@ -1030,8 +1031,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   /* for each inside node of the grid G: its triangle and the Bernstein
      polynomials there. A node outside the polygon of the mesh, between a
      chord and the curved boundary, has no triangle and gets the value 0:
-     past the edge the polynomial would change sign. */
-  function bbLocate(sp, G) {
+     past the edge the polynomial would change sign. With ext, for drawing,
+     a node up to 0.3 of a triangle outside takes the polynomial of the
+     nearest triangle instead, which continues the mode smoothly. */
+  function bbLocate(sp, G, ext) {
     var ref = sp.ref, m = ref.m, mesh = sp.mesh, T = mesh.T, V = mesh.V, n = G.n, tri = new Int32Array(n).fill(-1), B = new Float64Array(n * m);
     var worst = new Float64Array(n).fill(-Infinity), L = new Float64Array(3 * n), pad = 0.3 * mesh.h, t;
     for (t = 0; t < mesh.nt; t++) {
@@ -1047,13 +1050,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         if (lo > worst[p]) { worst[p] = lo; tri[p] = t; L[3 * p] = l0; L[3 * p + 1] = l1; L[3 * p + 2] = l2; }
       }
     }
-    for (var q = 0; q < n; q++) { if (worst[q] < -1e-9) tri[q] = -1; if (tri[q] >= 0) bbEval(ref, L[3 * q], L[3 * q + 1], L[3 * q + 2], B, q * m); }
+    for (var q = 0; q < n; q++) { if (worst[q] < -1e-9 && !ext) tri[q] = -1; if (tri[q] >= 0) bbEval(ref, L[3 * q], L[3 * q + 1], L[3 * q + 2], B, q * m); }
     return { tri: tri, B: B };
   }
   function bbSolver(sh, nc, d, c1, nev) {
     var S = { done: false, kind: d === 1 ? "fe" : "bb" }, phase = 0, mesh, sp, E;
     S.step = function (tEnd) {
       for (;;) {
+        if (S.done) return true;
         if (phase === 0) {
           mesh = makeMesh(sh, nc);
           mesh.wide = sh.box[1] - sh.box[0] >= sh.box[3] - sh.box[2];
@@ -1072,16 +1076,17 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
             sp.rows.forEach(function (row) { var s = 0; row.forEach(function (v, cc) { s += v * c[cc]; }); jump = Math.max(jump, Math.abs(s) / top); });
           }
           S.info = { kind: S.kind, d: d, c1: !!(c1 && d >= 2), h: mesh.h, nt: mesh.nt, nv: mesh.nv, coefs: sp.inner, conds: sp.rows.length, rank: sp.rank, jump: jump };
+          E = null;      /* the factors are no longer needed; the modes stay for sampling */
           S.done = true;
           return true;
         }
         if (tEnd && now() > tEnd) return false;
       }
     };
-    S.sampler = function (G) {
-      var loc = bbLocate(sp, G), m = sp.ref.m, el = sp.el;
+    S.sampler = function (G, ext) {
+      var loc = bbLocate(sp, G, ext), m = sp.ref.m, el = sp.el;
       return function (k) {
-        var c = bbCoefs(sp, E.pairs[k].x), out = new Float64Array(G.n);
+        var c = bbCoefs(sp, S.pairs[k].x), out = new Float64Array(G.n);
         for (var p = 0; p < G.n; p++) { var t = loc.tri[p]; if (t < 0) continue; var s = 0, o = p * m, eo = t * m; for (var a = 0; a < m; a++) s += loc.B[o + a] * c[el[eo + a]]; out[p] = s; }
         return out;
       };
@@ -1121,8 +1126,9 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     }
     var E = genEig(Ks, Ms, nev, nev === 1 ? Math.min(40, n - 6 - (n % 2)) : 0);
     S.step = function (tEnd) {
+      if (S.done) return true;
       if (!E.step(tEnd)) return false;
-      S.pairs = E.pairs; S.n = n; S.ortho = E.ortho; S.resid = E.resid; S.dim = E.dim;
+      S.pairs = E.pairs; S.n = n; S.ortho = E.ortho; S.resid = E.resid; S.dim = E.dim; E = null;
       S.info = { kind: "sp", rect: true, deg: deg };
       S.done = true;
       return true;
@@ -1132,7 +1138,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       for (i = 0; i < G.nx; i++) { legendre(deg, K.clamp(2 * G.X[i] / a - 1, -1, 1), P); for (k = 0; k < q; k++) fx[i * q + k] = c(k) * (P[k] - P[k + 2]); }
       for (i = 0; i < G.ny; i++) { legendre(deg, K.clamp(2 * G.Y[i] / b - 1, -1, 1), P); for (k = 0; k < q; k++) fy[i * q + k] = c(k) * (P[k] - P[k + 2]); }
       return function (kk) {
-        var x = E.pairs[kk].x, out = new Float64Array(G.n), row = new Float64Array(q);
+        var x = S.pairs[kk].x, out = new Float64Array(G.n), row = new Float64Array(q);
         for (var p = 0; p < G.n; p++) {
           var io = G.I[p] * q, jo = G.J[p] * q, s = 0;
           for (var i = 0; i < q; i++) { var t = 0, ro = i * q; for (var j = 0; j < q; j++) t += x[ro + j] * fy[jo + j]; s += fx[io + i] * t; }
@@ -1205,23 +1211,24 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     }
     var E = genEig(Ks, Ms, nev, nev === 1 ? Math.min(40, n - 6 - (n % 2)) : 0);
     S.step = function (tEnd) {
+      if (S.done) return true;
       if (!E.step(tEnd)) return false;
-      S.pairs = E.pairs; S.n = n; S.ortho = E.ortho; S.resid = E.resid; S.dim = E.dim;
+      S.pairs = E.pairs; S.n = n; S.ortho = E.ortho; S.resid = E.resid; S.dim = E.dim; E = null;
       S.info = { kind: "sp", rect: false, nr: nr, mt: mt };
       S.done = true;
       return true;
     };
-    S.sampler = function (G) {
+    S.sampler = function (G, ext) {
       var f0 = new Float64Array(G.n * nr), f1 = new Float64Array(G.n * nr), ang = new Float64Array(G.n * na), p;
       for (p = 0; p < G.n; p++) {
         var x = G.X[G.I[p]], y = G.Y[G.J[p]], th = Math.atan2(y, x);
         if (th < 0) th += 2 * PI;
-        radial(Math.min(1, Math.hypot(x, y) / Rf(th)), f0, null, f1, null, p * nr);
+        radial(Math.min(ext ? 1.12 : 1, Math.hypot(x, y) / Rf(th)), f0, null, f1, null, p * nr);      /* ext: the polynomials continue a little past the boundary */
         angular(th);
         ang.set(Th, p * na);
       }
       return function (kk) {
-        var xv = E.pairs[kk].x, out = new Float64Array(G.n);
+        var xv = S.pairs[kk].x, out = new Float64Array(G.n);
         for (var p = 0; p < G.n; p++) {
           var s = 0, po = p * nr, ao = p * na;
           for (var a = 0; a < na; a++) { var fam = a ? f1 : f0, t = 0, ro = a * nr; for (var i = 0; i < nr; i++) t += xv[ro + i] * fam[po + i]; s += ang[ao + a] * t; }
@@ -1308,6 +1315,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       var a = new Float64Array(n), b = new Float64Array(n);
       for (p = 0; p < n; p++) { a[p] = c * u[p] + s * v[p]; b[p] = -s * u[p] + c * v[p]; }
       pairs[k].vec = a; pairs[k + 1].vec = b;
+      if (pairs[k].mix) {
+        var mu = pairs[k].mix, mv = pairs[k + 1].mix, scale = function (m, f) { return m.map(function (e) { return [e[0], f * e[1]]; }); };
+        pairs[k].mix = scale(mu, c).concat(scale(mv, s)); pairs[k + 1].mix = scale(mu, -s).concat(scale(mv, c));
+      }
       /* the grid's own modes get their Rayleigh quotients again; the sampled
          modes of the other methods keep their eigenvalues */
       for (var q = k; q <= k + 1 && !keep; q++) {
@@ -1337,7 +1348,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     pairs.forEach(function (pr) {
       var v = pr.vec, s = 0;
       for (p = 0; p < n; p++) s += v[p] * w[p];
-      if (s < 0) for (p = 0; p < n; p++) v[p] = -v[p];
+      if (s < 0) { for (p = 0; p < n; p++) v[p] = -v[p]; if (pr.mix) pr.mix.forEach(function (e) { e[1] = -e[1]; }); }
     });
   }
   /* nodal domains of a grid function on the active nodes (mask): nodes of
@@ -1414,7 +1425,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
             for (q = 0; q < v.length; q++) ss += v[q] * v[q];
             ss = 1 / Math.sqrt(ss || 1);
             for (q = 0; q < v.length; q++) v[q] *= ss;
-            L.pairs.push({ lam: S.pairs[k].lam, res: S.pairs[k].res, vec: v });
+            L.pairs.push({ lam: S.pairs[k].lam, res: S.pairs[k].res, vec: v, mix: [[k, ss]] });
           }
         } else if (phase === 2) {
           /* the width within which two eigenvalues can be one double, split by the method */
@@ -1422,6 +1433,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
           out = tidy(G, M, L, N, sh.round, hc, !fd);
           out.method = cfg.method; out.info = fd ? null : S.info;
           if (!fd) { out.n = S.n; out.ortho = S.ortho; out.resid = S.resid; out.clamped = 0; }
+          if (cfg.method === "bb" || cfg.method === "sp") out.solver = S;
           S = null; sample = null;
           phase = 3;
         } else if (phase === 3) {
@@ -1457,7 +1469,9 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var cl = clusters(lam, hc, syms.map(function (y) { return parities(pairs, G, y); }), round);
     return { N: N, h: h, n: G.n, bw: M.bw, G: { X: G.X, Y: G.Y, nx: G.nx, ny: G.ny, id: G.id, I: G.I, J: G.J, h: h },
       ghosts: M.ghosts, clamped: M.clamped, lam: lam, vecs: vecs, first: cl.first, size: cl.size, ortho: mo, resid: res,
-      sym: syms.map(function (y) { return y.axis; }).join(""), dim: L.dim, domains: {}, fields: {}, nodal: {} };
+      sym: syms.map(function (y) { return y.axis; }).join(""), dim: L.dim, domains: {}, fields: {}, nodal: {},
+      /* mode k = Σ mix[k][·][1] × (solver mode mix[k][·][0]), for drawing from the solver's own functions */
+      mix: m && pairs[0].mix ? pairs.map(function (pr) { return pr.mix.map(function (e) { return [e[0], e[1] / h]; }); }) : null };
   }
 
   /* ===================================================================
@@ -1967,6 +1981,328 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   }
 
   /* ===================================================================
+     The mode drawn by the graphics card
+     =================================================================== */
+  /* What is drawn: the values of mode k at the nodes of a lattice, node
+     (i, j) at (ox + i dx, oy + j dy). The exact modes are evaluated on a
+     lattice 256 cells across. So are the modes of the Bernstein and the
+     spectral methods, from their own polynomials and not from the grid
+     samples, each as the combination of solver modes that the tidying made
+     it; just outside the shape the polynomials simply continue. The grid's modes and the linear elements use the grid itself. */
+  var FINE = 256, dispCache = { tag: "", fields: {}, count: 0, sampler: null, lat: null }, dispId = 0;
+  function fineLattice() {
+    var bx = sh.box, bw = bx[1] - bx[0], bh = bx[3] - bx[2], d = Math.max(bw, bh) / FINE;
+    return { d: d, nx: Math.ceil(bw / d - 1e-9) + 7, ny: Math.ceil(bh / d - 1e-9) + 7, ox: bx[0] - 3 * d, oy: bx[2] - 3 * d };
+  }
+  function shapeOn(L) {
+    var sv = new Float32Array(L.nx * L.ny), q = 0, far = -(sh.box[1] - sh.box[0] + sh.box[3] - sh.box[2]);
+    for (var j = 0; j < L.ny; j++) for (var i = 0; i < L.nx; i++) { var v = sh.s(L.ox + i * L.d, L.oy + j * L.d); sv[q++] = isFinite(v) ? v : far; }
+    return sv;
+  }
+  function displayField(k) {
+    var tag = srcTag();
+    if (dispCache.tag !== tag) dispCache = { tag: tag, fields: {}, count: 0, sampler: null, lat: null };
+    var F = dispCache.fields[k], L, q;
+    if (F) return F;
+    if (exact) {
+      L = fineLattice();
+      var top = L.oy + (L.ny - 1) * L.d, S = sampleBlock(k, L.nx, L.ny, L.ox - 0.5 * L.d, top + 0.5 * L.d, L.d);
+      F = { v: S.v, nx: L.nx, ny: L.ny, ox: L.ox, oy: top, dx: L.d, dy: -L.d, hi: S.hi };
+    } else if (res.solver && res.mix) {
+      if (!dispCache.sampler) {
+        L = dispCache.lat = fineLattice();
+        var n = L.nx * L.ny, Gf = { nx: L.nx, ny: L.ny, n: n, h: L.d, X: new Float64Array(L.nx), Y: new Float64Array(L.ny), id: new Int32Array(n), I: new Int32Array(n), J: new Int32Array(n) };
+        for (q = 0; q < L.nx; q++) Gf.X[q] = L.ox + q * L.d;
+        for (q = 0; q < L.ny; q++) Gf.Y[q] = L.oy + q * L.d;
+        for (q = 0; q < n; q++) { Gf.id[q] = q; Gf.I[q] = q % L.nx; Gf.J[q] = (q - q % L.nx) / L.nx; }
+        dispCache.sampler = res.solver.sampler(Gf, true);
+        L.sv = shapeOn(L);
+      }
+      L = dispCache.lat;
+      var v = new Float32Array(L.nx * L.ny), hi = 0;
+      res.mix[k].forEach(function (m) { var a = dispCache.sampler(m[0]), w = m[1]; for (var q = 0; q < v.length; q++) v[q] += w * a[q]; });
+      for (q = 0; q < v.length; q++) if (L.sv[q] > 0) { var av = Math.abs(v[q]); if (av > hi) hi = av; }
+      F = { v: v, nx: L.nx, ny: L.ny, ox: L.ox, oy: L.oy, dx: L.d, dy: L.d, hi: hi || 1 };
+    } else {
+      var Fg = gridField(k), G = res.G;
+      F = { v: Fg.E, nx: G.nx, ny: G.ny, ox: G.X[0], oy: G.Y[0], dx: G.h, dy: G.h, hi: Fg.hi || 1 };
+    }
+    F.id = ++dispId;
+    if (dispCache.count >= 12) { dispCache.fields = {}; dispCache.count = 0; }
+    dispCache.fields[k] = F; dispCache.count++;
+    return F;
+  }
+  /* the shape function on a lattice 512 cells across: the rim of the surface */
+  var maskCache = { key: "", M: null };
+  function shapeMask() {
+    if (maskCache.key === sh.key) return maskCache.M;
+    var bx = sh.box, bw = bx[1] - bx[0], bh = bx[3] - bx[2], d = Math.max(bw, bh) / 512;
+    var L = { d: d, nx: Math.ceil(bw / d - 1e-9) + 5, ny: Math.ceil(bh / d - 1e-9) + 5, ox: bx[0] - 2 * d, oy: bx[2] - 2 * d };
+    maskCache = { key: sh.key, M: { v: shapeOn(L), nx: L.nx, ny: L.ny, ox: L.ox, oy: L.oy, dx: d, dy: d, id: ++dispId } };
+    return maskCache.M;
+  }
+
+  /* One hidden WebGL 2 canvas renders the colors; the figure's own canvas
+     then takes the picture and draws the axes, the outline and the color
+     bar over it. Each pixel gets the mode from the cubic spline through the
+     samples, which has a continuous second derivative, its color from the
+     same map, the nodal lines where |φ| is within a pixel of zero as
+     measured by |φ|/|∇φ|, and on the surface a light from the upper left.
+     Without WebGL 2, or with ?gl=0, the page draws as before. */
+  var GLR = (function () {
+    var disabled = /[?&]gl=0(&|$)/.test(location.search), cvs = null, gl = null, dead = false, a2c = false;
+    var progFlat = null, progSurf = null, quad = null, grid = null, texF = null, texS = null, texM = null, idF = 0, idS = 0, lutOf = null;
+    var NCELL = 256, slow = false, times = 0;
+    var HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
+    var COMMON = [
+      "uniform sampler2D uF, uS, uMap;",
+      "uniform vec4 uFL, uSL;",          /* lattices: origin and 1/step */
+      "float fF(ivec2 p) { return texelFetch(uF, clamp(p, ivec2(0), textureSize(uF, 0) - 1), 0).r; }",
+      "float fS(ivec2 p) { return texelFetch(uS, clamp(p, ivec2(0), textureSize(uS, 0) - 1), 0).r; }",
+      /* the four cubic B-splines that reach a point, and their derivatives */
+      "vec4 cr(float t) { float a = t * t, b = a * t, m = 1.0 - t; return vec4(m * m * m, 3.0 * b - 6.0 * a + 4.0, -3.0 * b + 3.0 * a + 3.0 * t + 1.0, b) / 6.0; }",
+      "vec4 dcr(float t) { float a = t * t, m = 1.0 - t; return vec4(-m * m, 3.0 * a - 4.0 * t, -3.0 * a + 2.0 * t + 1.0, a) / 2.0; }",
+      /* the mode and its gradient in the plane */
+      "vec3 field(vec2 w) {",
+      "  vec2 g = (w - uFL.xy) * uFL.zw, b = floor(g), t = g - b; ivec2 ib = ivec2(b);",
+      "  vec4 wx = cr(t.x), wy = cr(t.y), dx = dcr(t.x), dy = dcr(t.y); vec3 s = vec3(0.0);",
+      "  for (int j = 0; j < 4; j++) { float r = 0.0, rx = 0.0;",
+      "    for (int i = 0; i < 4; i++) { float f = fF(ib + ivec2(i - 1, j - 1)); r += wx[i] * f; rx += dx[i] * f; }",
+      "    s += vec3(wy[j] * r, wy[j] * rx, dy[j] * r); }",
+      "  return vec3(s.x, s.y * uFL.z, s.z * uFL.w);",
+      "}",
+      "float shape(vec2 w) {",
+      "  vec2 g = (w - uSL.xy) * uSL.zw, b = floor(g), t = g - b; ivec2 ib = ivec2(b);",
+      "  return mix(mix(fS(ib), fS(ib + ivec2(1, 0)), t.x), mix(fS(ib + ivec2(0, 1)), fS(ib + ivec2(1, 1)), t.x), t.y);",
+      "}"].join("\n") + "\n";
+    var PAINT = [
+      "uniform float uAmp, uInvHi, uPx, uNodal;",
+      "uniform vec3 uInk, uBg;",
+      "out vec4 o;",
+      "vec3 tide(float u) { return texture(uMap, vec2(clamp(0.5 + 0.5 * uAmp * u * uInvHi, 0.0, 1.0), 0.5)).rgb; }",
+      /* how much of the pixel a line of half-width hw pixels along φ = 0 covers; ds is the distance to the rim in pixels */
+      "float nodal(float u, float ds, float hw) {",
+      "  float d = abs(u) / max(length(vec2(dFdx(u), dFdy(u))), 1e-30);",
+      "  float g = length(vec2(dFdx(u), dFdy(u)));",
+      /* no line where the mode is flat at zero over a whole patch, or within two pixels of the rim */
+      "  return uNodal * (1.0 - smoothstep(hw - 0.5, hw + 0.5, d)) * smoothstep(0.6 * uPx, 2.2 * uPx, ds) * smoothstep(1.5e-6, 1.5e-5, g * uInvHi * uPx);",
+      "}"].join("\n") + "\n";
+    var VS_FLAT = HEAD + "in vec2 aP;\nvoid main() { gl_Position = vec4(aP, 0.0, 1.0); }\n";
+    var FS_FLAT = HEAD + COMMON + PAINT + [
+      "uniform vec4 uWin;",              /* the plane at pixel (0, 0), and its step per pixel */
+      "void main() {",
+      "  vec2 w = uWin.xy + gl_FragCoord.xy * uWin.zw;",
+      "  float u = field(w).x, s = shape(w), ds = s / max(length(vec2(dFdx(s), dFdy(s))), 1e-30);",
+      "  o = vec4(mix(tide(u), uInk, nodal(u, ds, 0.55 * uPx)), 1.0);",
+      "}"].join("\n") + "\n";
+    var VS_SURF = HEAD + "const float CELLS = " + NCELL + ".0;\n" + COMMON + [
+      "in vec2 aP;",
+      "uniform vec4 uBox, uRot, uScr;",  /* the lattice of the mesh; cos and sin of the turn and the tilt; center, scale, height */
+      "uniform vec4 uCen;",              /* center of the shape, 2/W, 2/H */
+      "uniform float uDepth;",
+      "out vec2 vW;",
+      "void main() {",
+      "  vec2 w = uBox.xy + aP * uBox.zw; vW = w;",
+      /* within one cell of the rim the height is brought down to the plane, so the rim lies in it */
+      "  float e = uBox.z / CELLS, s = shape(w);",
+      "  vec2 gs = vec2(shape(w + vec2(e, 0.0)) - shape(w - vec2(e, 0.0)), shape(w + vec2(0.0, e)) - shape(w - vec2(0.0, e))) / (2.0 * e);",
+      "  float z = field(w).x * uScr.w * clamp(s / max(length(gs) * e, 1e-30), 0.0, 1.0);",
+      "  vec2 d = w - uCen.xy; float a = d.x * uRot.x + d.y * uRot.y, b = -d.x * uRot.y + d.y * uRot.x;",
+      "  float px = uScr.x + uScr.z * a, py = uScr.y - uScr.z * (b * uRot.z + z * uRot.w);",
+      "  gl_Position = vec4(px * uCen.z - 1.0, 1.0 - py * uCen.w, -(z * uRot.z - b * uRot.w) * uDepth, 1.0);",
+      "}"].join("\n") + "\n";
+    var FS_SURF = HEAD + COMMON + PAINT + [
+      "in vec2 vW;",
+      "uniform vec4 uRot, uScr;",
+      "uniform float uCover;",           /* 1: the edge is smoothed by sample coverage; 0: by mixing with the background */
+      "void main() {",
+      "  float s = shape(vW), ds = s / max(length(vec2(dFdx(s), dFdy(s))), 1e-30), al = clamp(ds + 0.5, 0.0, 1.0);",
+      "  if (al <= 0.0) discard;",
+      "  vec3 f = field(vW); vec2 g = f.yz * uScr.w;",
+      "  vec3 n = normalize(vec3(-(g.x * uRot.x + g.y * uRot.y), g.x * uRot.y - g.y * uRot.x, 1.0));",
+      "  vec3 eye = vec3(0.0, -uRot.w, uRot.z), lt = normalize(vec3(-0.42, -0.36, 0.83));",
+      "  if (dot(n, eye) < 0.0) n = -n;",
+      "  float sh = 1.0 + 0.5 * (dot(n, lt) - 0.83);",
+      "  vec3 c = tide(f.x);",
+      "  c = sh < 1.0 ? c * max(sh, 0.6) : mix(c, vec3(1.0), min(sh - 1.0, 0.22));",
+      "  c += 0.05 * pow(max(dot(n, normalize(lt + eye)), 0.0), 30.0);",
+      "  c = mix(c, uInk, nodal(f.x, ds, 0.6 * uPx));",
+      "  c = mix(c, uInk, 1.0 - smoothstep(0.9 * uPx, 1.7 * uPx, ds));",
+      "  o = uCover > 0.5 ? vec4(c, al) : vec4(mix(uBg, c, al), 1.0);",
+      "}"].join("\n") + "\n";
+    function compile(vs, fs) {
+      var p = gl.createProgram();
+      [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(function (d) {
+        var s = gl.createShader(d[0]);
+        gl.shaderSource(s, d[1]); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || "shader");
+        gl.attachShader(p, s);
+      });
+      gl.bindAttribLocation(p, 0, "aP");
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "link");
+      var U = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (var i = 0; i < n; i++) { var nm = gl.getActiveUniform(p, i).name; U[nm] = gl.getUniformLocation(p, nm); }
+      return { p: p, U: U };
+    }
+    function texture(filter) {
+      var t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    }
+    function init() {
+      if (gl || dead || disabled) return !!gl;
+      try {
+        cvs = document.createElement("canvas");
+        gl = cvs.getContext("webgl2", { alpha: false, antialias: true, depth: true, stencil: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
+        if (!gl) throw new Error("no WebGL 2");
+        cvs.addEventListener("webglcontextlost", function (e) { e.preventDefault(); gl = null; modePlot.invalidate(); });
+        cvs.addEventListener("webglcontextrestored", function () { dead = false; modePlot.invalidate(); });
+        progFlat = compile(VS_FLAT, FS_FLAT); progSurf = compile(VS_SURF, FS_SURF);
+        a2c = gl.getParameter(gl.SAMPLES) > 1;
+        /* a software renderer draws a still well but is too slow to animate */
+        var dbg = gl.getExtension("WEBGL_debug_renderer_info"), who = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+        slow = /swiftshader|llvmpipe|software|basic render/i.test(who);
+        quad = gl.createVertexArray(); gl.bindVertexArray(quad);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        var n1 = NCELL + 1, P = new Float32Array(2 * n1 * n1), I = new Uint32Array(6 * NCELL * NCELL), i, j, q = 0;
+        for (j = 0; j < n1; j++) for (i = 0; i < n1; i++) { P[q++] = i / NCELL; P[q++] = j / NCELL; }
+        for (q = 0, j = 0; j < NCELL; j++) for (i = 0; i < NCELL; i++) {
+          var a = j * n1 + i, b = a + 1, c = a + n1, d = c + 1;
+          if ((i + j) & 1) { I[q++] = a; I[q++] = b; I[q++] = c; I[q++] = b; I[q++] = d; I[q++] = c; }
+          else { I[q++] = a; I[q++] = b; I[q++] = d; I[q++] = a; I[q++] = d; I[q++] = c; }
+        }
+        grid = gl.createVertexArray(); gl.bindVertexArray(grid);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, P, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I, gl.STATIC_DRAW);
+        gl.bindVertexArray(null);
+        texF = texture(gl.NEAREST); texS = texture(gl.NEAREST); texM = texture(gl.LINEAR);
+        idF = idS = 0; lutOf = null;
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      } catch (err) { gl = null; dead = true; }
+      return !!gl;
+    }
+    function upload(tex, F, v) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, F.nx, F.ny, 0, gl.RED, gl.FLOAT, v || F.v);
+    }
+    /* the B-spline coefficients c of the cubic spline through the samples f:
+       (c[i−1] + 4c[i] + c[i+1])/6 = f[i] along each row and then each column,
+       with c = f at the two ends */
+    function splineCoefs(F) {
+      var nx = F.nx, ny = F.ny, c = new Float32Array(F.v), m = Math.max(nx, ny), up = new Float64Array(m), rhs = new Float64Array(m);
+      function line(o, step, n) {
+        if (n < 3) return;
+        var i; up[0] = 0; rhs[0] = c[o];
+        for (i = 1; i < n - 1; i++) { var den = 4 - up[i - 1]; up[i] = 1 / den; rhs[i] = (6 * c[o + i * step] - rhs[i - 1]) / den; }
+        rhs[n - 1] = c[o + (n - 1) * step];
+        for (i = n - 2; i >= 1; i--) rhs[i] -= up[i] * rhs[i + 1];
+        for (i = 0; i < n; i++) c[o + i * step] = rhs[i];
+      }
+      for (var j = 0; j < ny; j++) line(j * nx, 1, nx);
+      for (var i = 0; i < nx; i++) line(i, nx, ny);
+      return c;
+    }
+    function rgb(css) {
+      var m = /^#([0-9a-f]{6})$/i.exec(css), n;
+      if (m) { n = parseInt(m[1], 16); return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
+      m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/.exec(css);
+      return m ? [m[1] / 255, m[2] / 255, m[3] / 255] : [1, 1, 1];
+    }
+    /* sizes, textures and the uniforms both pictures share */
+    function prepare(prog, o) {
+      var W = o.P.cv.width, H = o.P.cv.height, U = prog.U, F = o.field, S = o.mask, lut = K.cmap("tide").lut;
+      if (cvs.width !== W || cvs.height !== H) { cvs.width = W; cvs.height = H; }
+      gl.viewport(0, 0, W, H);
+      if (idF !== F.id) { upload(texF, F, splineCoefs(F)); idF = F.id; }
+      if (idS !== S.id) { upload(texS, S); idS = S.id; }
+      if (lutOf !== lut) {
+        var px = new Uint8Array(256 * 4);
+        for (var i = 0; i < 256; i++) { px[4 * i] = lut[3 * i]; px[4 * i + 1] = lut[3 * i + 1]; px[4 * i + 2] = lut[3 * i + 2]; px[4 * i + 3] = 255; }
+        gl.bindTexture(gl.TEXTURE_2D, texM);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        lutOf = lut;
+      }
+      gl.useProgram(prog.p);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texF); gl.uniform1i(U.uF, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texS); gl.uniform1i(U.uS, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texM); gl.uniform1i(U.uMap, 2);
+      gl.uniform4f(U.uFL, F.ox, F.oy, 1 / F.dx, 1 / F.dy);
+      gl.uniform4f(U.uSL, S.ox, S.oy, 1 / S.dx, 1 / S.dy);
+      gl.uniform1f(U.uAmp, o.amp); gl.uniform1f(U.uInvHi, 1 / F.hi); gl.uniform1f(U.uPx, o.P.dpr);
+      gl.uniform1f(U.uNodal, o.nodal);
+      var ink = rgb(o.P.pal.ink), bg = o.bg;
+      gl.uniform3f(U.uInk, ink[0], ink[1], ink[2]);
+      if (U.uBg) gl.uniform3f(U.uBg, bg[0], bg[1], bg[2]);
+      /* the part of the picture that the figure takes: its plot rectangle */
+      var r = o.P.r, d = o.P.dpr, x = Math.max(0, Math.floor(r.x0 * d)), y = Math.max(0, Math.floor(r.y0 * d));
+      var w = Math.min(W, Math.ceil(r.x1 * d)) - x, h = Math.min(H, Math.ceil(r.y1 * d)) - y;
+      gl.enable(gl.SCISSOR_TEST); gl.scissor(x, H - y - h, w, h);
+      gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      return { x: x, y: y, w: w, h: h, d: d };
+    }
+    function hand(ctx, b, t0) {
+      gl.flush();
+      ctx.drawImage(cvs, b.x, b.y, b.w, b.h, b.x / b.d, b.y / b.d, b.w / b.d, b.h / b.d);
+      /* three frames in a row that take over 45 ms: leave moving pictures to the canvas */
+      if (now() - t0 > 45) { if (++times >= 3) slow = true; } else times = 0;
+      return !gl.isContextLost();
+    }
+    return {
+      /* moving: the picture is being animated or turned */
+      ok: function (moving) { return init() && !(moving && slow); },
+      rgb: rgb,
+      /* o: P, ctx, field, mask, amp, nodal, bg */
+      flat: function (o) {
+        if (!init()) return false;
+        try {
+          var t0 = now(), b = prepare(progFlat, o), P = o.P, H = P.cv.height, sx = (P.invX(1) - P.invX(0)) / b.d, sy = (P.invY(1) - P.invY(0)) / b.d;
+          /* pixel centers: css x = (X + ½)/dpr − … is folded into gl_FragCoord, which already sits at centers */
+          gl.uniform4f(progFlat.U.uWin, P.invX(0), P.invY(0) + H * sy, sx, -sy);
+          gl.disable(gl.DEPTH_TEST); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+          gl.bindVertexArray(quad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          return hand(o.ctx, b, t0);
+        } catch (err) { return false; }
+      },
+      /* and: cx, cy, ca, sa, se, ce, X0, Y0, sc, zs, depth, box */
+      surface: function (o) {
+        if (!init()) return false;
+        try {
+          var t0 = now(), b = prepare(progSurf, o), U = progSurf.U, P = o.P;
+          gl.uniform4f(U.uBox, o.box[0], o.box[1], o.box[2], o.box[3]);
+          gl.uniform4f(U.uRot, o.ca, o.sa, o.se, o.ce);
+          gl.uniform4f(U.uScr, o.X0, o.Y0, o.sc, o.zs);
+          gl.uniform4f(U.uCen, o.cx, o.cy, 2 / P.W, 2 / P.H);
+          gl.uniform1f(U.uDepth, o.depth); gl.uniform1f(U.uCover, a2c ? 1 : 0);
+          gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS);
+          if (a2c) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+          gl.bindVertexArray(grid); gl.drawElements(gl.TRIANGLES, 6 * NCELL * NCELL, gl.UNSIGNED_INT, 0);
+          return hand(o.ctx, b, t0);
+        } catch (err) { return false; }
+      }
+    };
+  })();
+  /* the color behind the figure, for the edge of the surface */
+  var bgCache = { dark: null, c: null };
+  function figureBg(P) {
+    if (bgCache.dark === P.pal.dark && bgCache.c) return bgCache.c;
+    var el = P.cv, c = null;
+    while (el && el.nodeType === 1 && !c) {
+      var b = getComputedStyle(el).backgroundColor, m = /rgba?\(([^)]+)\)/.exec(b || ""), parts = m ? m[1].split(/[,\s\/]+/) : null;
+      if (parts && (parts.length < 4 || +parts[3] > 0.99)) c = GLR.rgb(b);
+      el = el.parentNode;
+    }
+    bgCache = { dark: P.pal.dark, c: c || GLR.rgb(P.pal.plate || "#ffffff") };
+    return bgCache.c;
+  }
+
+  /* ===================================================================
      Figures
      =================================================================== */
   var modeTip = K.tip("#fig-mode", "#cv-mode"), countTip = K.tip("#fig-count", "#cv-count"), tilesTip = K.tip("#fig-tiles", "#cv-tiles");
@@ -2030,7 +2366,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
      cut by the boundary keeps the part inside, found by linear interpolation
      of the shape function along its edges; the mode is zero there. The rim
      and the nodal lines are stroked cell by cell too, so they are hidden in
-     the same way. */
+     the same way. With WebGL 2 the graphics card draws the surface instead,
+     in the same projection: see GLR above. */
   function drawSurface(P, ctx) {
     var pal = P.pal, k = st.mode - 1, have = k < modeCount();
     P.o.pad = { l: 14, t: 26, r: 64, b: 10 };
@@ -2059,7 +2396,17 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       cv.setAttribute("aria-label", "The outline of the membrane; its modes are being computed.");
       return;
     }
-    var M = surfaceMesh(k, playing || dragAt ? SURF_MOVING : SURF), nx = M.nx, ny = M.ny, d = M.d, V = M.v, Sv = M.s, amp = playing ? Math.cos(tPlay) : 1;
+    var amp = playing ? Math.cos(tPlay) : 1, hiShown = 0, usedGL = false;
+    if (GLR.ok(playing || !!dragAt)) {
+      var Fd = displayField(k), mb = 0.02 * Math.max(bw, bh);
+      usedGL = GLR.surface({ P: P, ctx: ctx, field: Fd, mask: shapeMask(), amp: amp, nodal: pal.dark ? 0.8 : 0.72, bg: figureBg(P),
+        cx: cx, cy: cy, ca: ca, sa: sa, se: se, ce: ce, X0: X0, Y0: Y0, sc: sc, zs: zmax / Fd.hi * amp, depth: 0.6 / (R + zmax),
+        box: [bx[0] - mb, bx[2] - mb, bw + 2 * mb, bh + 2 * mb] });
+      if (usedGL) hiShown = Fd.hi;
+    }
+    if (!usedGL) {
+    var M = surfaceMesh(k, playing || dragAt ? SURF_MOVING : SURF), nx = M.nx, ny = M.ny, d = M.d, V = M.v, Sv = M.s;
+    hiShown = M.hi;
     var zs = zmax / M.hi * amp, cs = 0.5 * amp / M.hi, lut = K.cmap("tide").lut;
     /* light from the upper left, fixed to the eye and not to the membrane */
     var lu = -0.42, lv = -0.36, lz = 0.83, flat = lz;
@@ -2138,6 +2485,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       }
     }
     ctx.restore();
+    }
     /* which way x and y point, at the lower left */
     var ox = r.x0 + 30, oy = r.y1 - 24, len = 22;
     ctx.save();
@@ -2149,7 +2497,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     ctx.restore();
     K.text(ctx, "$x$", ox + (len + 9) * ca, oy + (len + 9) * sa * se, { size: 12, color: pal.faint, align: "center" });
     K.text(ctx, "$y$", ox + (len + 9) * sa, oy - (len + 9) * ca * se, { size: 12, color: pal.faint, align: "center" });
-    P.colorbar({ map: "tide", lo: -M.hi, hi: M.hi, label: "$φ$" });
+    P.colorbar({ map: "tide", lo: -hiShown, hi: hiShown, label: "$φ$" });
     cv.setAttribute("aria-label", "Mode " + st.mode + " of the membrane, λ = " + K.fmt(lamOf(k), 5) +
       ", drawn as a surface over the membrane with its nodal lines in ink. Drag or use the arrow keys to turn it.");
   }
@@ -2177,18 +2525,23 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var sc = fitView(P, sh.box), r = P.r, k = st.mode - 1, have = k < modeCount();
     var tx = function (x) { return P.X(x); }, ty = function (y) { return P.Y(y); };
     var X0 = Math.floor(r.x0), Y0 = Math.floor(r.y0), w = Math.ceil(r.x1) - X0, hgt = Math.ceil(r.y1) - Y0;
-    var x0 = P.invX(X0), y1 = P.invY(Y0), d = 1 / sc, S = null;
+    var x0 = P.invX(X0), y1 = P.invY(Y0), d = 1 / sc, hiShown = 1;
     if (have) {
-      var skey = srcTag() + "|" + k + "|" + w + "x" + hgt + "|" + x0 + "," + y1 + "," + d;
-      S = blockCache.key === skey ? blockCache.S : (blockCache = { key: skey, S: sampleBlock(k, w, hgt, x0, y1, d) }).S;
+      var skey = srcTag() + "|" + k + "|" + w + "x" + hgt + "|" + x0 + "," + y1 + "," + d, amp = playing ? Math.cos(tPlay) : 1;
+      var useGL = GLR.ok(playing), Fd = useGL ? displayField(k) : null;
+      var block = function () { return blockCache.key === skey ? blockCache.S : (blockCache = { key: skey, S: sampleBlock(k, w, hgt, x0, y1, d) }).S; };
+      hiShown = useGL ? Fd.hi : block().hi;
       var paint = function (P2, c) {
         c.save();
         tracePath(c, sh.loops, tx, ty); c.clip("evenodd");
-        blit(c, S, w, hgt, X0, Y0, playing ? Math.cos(tPlay) : 1);
-        strokeNodal(c, k, tx, ty, 1.1, pal);
+        /* the graphics card paints the colors and the nodal lines; without it, the canvas does */
+        if (!(useGL && GLR.flat({ P: P, ctx: c, field: Fd, mask: shapeMask(), amp: amp, nodal: pal.dark ? 0.74 : 0.66, bg: figureBg(P) }))) {
+          blit(c, block(), w, hgt, X0, Y0, amp);
+          strokeNodal(c, k, tx, ty, 1.1, pal);
+        }
         c.restore();
       };
-      if (playing) paint(P, ctx); else P.cached(skey, paint);
+      if (playing) paint(P, ctx); else P.cached(skey + (useGL ? "|gl" : ""), paint);
     }
     ctx.save();
     tracePath(ctx, sh.loops, tx, ty);
@@ -2196,7 +2549,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     ctx.stroke();
     ctx.restore();
     P.axes();
-    if (have) P.colorbar({ map: "tide", lo: -S.hi, hi: S.hi, label: "$φ$" });
+    if (have) P.colorbar({ map: "tide", lo: -hiShown, hi: hiShown, label: "$φ$" });
     else if (job || !res) K.text(ctx, "…", 0.5 * (r.x0 + r.x1), 0.5 * (r.y0 + r.y1), { size: 22, color: pal.faint, align: "center" });
     P.cv.setAttribute("aria-label", have ? "Mode " + st.mode + " of the membrane, λ = " + K.fmt(lamOf(k), 5) +
       ", in a diverging color map with its nodal lines in ink." : "The outline of the membrane; its modes are being computed.");
