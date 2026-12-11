@@ -33,6 +33,7 @@ does.
 | `toolkit.css` | The tool layout: figure plates, control panel, sliders, formula fields, checks | Only centrally |
 | `toolkit.js` | Global `K`: figures, color maps, the formula compiler, numerical routines, control wiring, page furniture (citation tabs, feedback dialog, usage events) | Only centrally |
 | `trefftz.js` | `K.trefftz`: space-time Trefftz solvers for heat and waves, used as optional benchmarks | Only centrally |
+| `trefftz2d.js` | `K.trefftz.wave2d`: a space-time Trefftz solver for waves in the plane, the benchmark of `wave2d.html` | Only centrally |
 | `heat.html` | The reference tool page | — |
 | `vendor/mathjax@3.2.2/` | The local MathJax copy | No |
 
@@ -554,6 +555,61 @@ costs about 1 ms. The force must be resolved by polynomials of degree 24 on
 cells of `L/32` away from its jumps, and its jumps must lie on lines
 `x = const` or `t = const`; `info.force.resolved` is false when it was not.
 
+### `K.trefftz.wave2d(problem, options)`
+
+`u_tt = c² (u_xx + u_yy) + f(x, y, t)` on a shape in the plane, `0 < t ≤ T`.
+It lives in its own file: load `trefftz2d.js?v=1` after `toolkit.js`.
+
+```js
+var job = K.trefftz.wave2d({
+  sh: { kind: "rect" | "disk" | "polar" | "region",
+        s: function (x, y) { ... },          /* > 0 inside the shape */
+        box: [x0, x1, y0, y1],
+        a, b,                                /* rect: [0, a] x [0, b]; disk: radius a */
+        rf: function (theta) { ... },        /* polar: the radius */
+        A, P },                              /* area and perimeter, for the plan (optional) */
+  edge: "rigid" | "free" | "absorb" | "space",
+  c: 1, T: 3,
+  u0: function (x, y) { ... }, v0: function (x, y) { ... } or null,
+  f: function (x, y, t) { ... } or null,     /* force per unit mass */
+  px: [...], py: [...], times: [...]         /* the check points and times */
+}, { corner: true });                        /* the edge turns inward somewhere */
+function pump() { if (!job.advance(performance.now() + 24)) setTimeout(pump, 0); else use(job); }
+job.progress()       /* 0 to 1 */
+job.plan             /* {Q, h, est, ms} or {off: "why not"}, once planned */
+job.vals[k][p]       /* u at times[k] and point p, once done */
+job.at(x, y, ts)     /* u at a point over ascending times, from the kept tents; null outside them */
+job.info             /* {Q, h, est, by: "data" | "energy" | "corner", lost, lower, ms, tents, shapes, ...} */
+```
+
+Tent pitching: over a grid of triangles each node raises the time front
+around it, 0.9 of the steepest a front may be, and in each tent the solution
+is one polynomial of degree `Q` in `x`, `y`, `t` that solves the equation
+(`(Q + 1)² − 1` of them, without the constant), joined to the tents below by
+upwind fluxes. A force adds a particular solution of the same kind. Tents are
+solved one by one, explicitly, and the scheme can only lose energy: stable for
+every tent. A curved edge cuts the triangles near it, integrated by rules
+exact for the polynomials; free space is a box `cT/2` wider on each side with
+absorbing walls. The plan takes `Q = 9` on the rectangle and in free space and
+7 on cut grids, and the coarsest `h` at which the data fit to `est ≤ 1e-4`
+within `budget` (12000 ms); it declines (`plan.off`) when even the finest
+affordable grid gives `est` over 3%, or the solve would take over 2.5 budgets.
+
+`info.est` is the error Trefftz expects of itself: the largest of ten times the
+misfit of the data (plus 0.06 times that of the force), 1.7 times the fraction
+of the energy lost when there is no force (`info.lost`; the energy leaving an
+absorbing edge is counted), and with a force and `corner`, the difference from
+a solve two degrees lower (`info.lower`, times 6 at a free or absorbing edge).
+Measured: about 6e-5 against the sine, cosine and Bessel series and against
+the spectral method at an absorbing edge; 2e-3 (rigid) and 2e-2 (free) at the
+reentrant corner of an L-shaped room, where the solution is singular, and
+`est` says so. Run it in slices from a timer: each slice keeps to its deadline
+but for the assembly of one new tent shape (up to about 100 ms at degree 9
+with a force). A finished job keeps only the tents of `keepBox` (default the
+shape's box; at most 64 MB, typically 3 to 20 MB) for `at()`; options `Q`, `h`,
+`budget` and `keep: false` override the plan and the store. Under Node it runs
+the same.
+
 ---
 
 ## Testing
@@ -565,6 +621,7 @@ browser:
 global.window = undefined;
 require("/home/user/math-tools/toolkit.js");
 require("/home/user/math-tools/trefftz.js");   /* if needed */
+require("/home/user/math-tools/trefftz2d.js"); /* if needed */
 /* K is now a global: K.num, K.expr, K.trefftz */
 ```
 
@@ -603,7 +660,7 @@ calm and finished in light and dark.
 ## Rules
 
 - A page is one file, `PAGE.html` in the repository root. Do not change
-  `site.*`, `toolkit.*`, `trefftz.js`, other pages, the sitemap, or the
+  `site.*`, `toolkit.*`, `trefftz*.js`, other pages, the sitemap, or the
   catalog; report anything in them that needs fixing.
 - Do not run the repository's injector scripts (`add_*.py`, `swap_nav.py`,
   `fix_nav.py` and the like). They are not idempotent and rewrite many files.
