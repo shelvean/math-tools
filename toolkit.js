@@ -1533,14 +1533,217 @@
     return K.text(this.ctx, str, X, Y, { color: s.color || this.pal.muted, size: s.size || 12, halo: s.halo !== false });
   };
 
+  /* -------------------------------------------------------------------
+     The graphics card paints heat maps and contours where it can
+     ------------------------------------------------------------------- */
+  /* WebGL 2 of the browser itself: no library and nothing fetched. The
+     samples go to the card as a texture, as fractions of the color range,
+     and every pixel of the figure takes the bilinear interpolant of the four
+     samples around it and only then its color: no colors mixed after the
+     fact, no steps of 1/256, and contours that are the level sets of that
+     same interpolant, smoothed by their distance in pixels. Plot.field and
+     Plot.contours try this first and fall back to the canvas: no WebGL 2,
+     ?gl=0, a lost context, o.gl === false, or a slow (software) card that
+     is asked for one picture after another. */
+  var GLF = (function () {
+    var disabled = hasDOM && typeof location !== "undefined" && /[?&]gl=0(&|$)/.test(location.search);
+    var cvs = null, gl = null, dead = false, progF = null, progC = null, quad = null, texF = null, texM = null, lutOf = null, buf = null;
+    var slow = false, times = 0, recent = 0, last = -1e9, MAXL = 24, probe = null, MAXT = 0;
+    var HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
+    var COMMON = [
+      "uniform sampler2D uF;",
+      "uniform vec2 uN;",                /* samples across and up */
+      "uniform vec4 uWin;",              /* sample index at pixel (0, 0), and its step per pixel */
+      "out vec4 o;",
+      "vec2 fF(ivec2 p) { return texelFetch(uF, clamp(p, ivec2(0), ivec2(uN) - 1), 0).rg; }",
+      /* x: the interpolant of the finite samples around g; y: is the nearest sample finite;
+         z: are all four; w: the nearest sample */
+      "vec4 samp(vec2 g) {",
+      "  vec2 gc = clamp(g, vec2(0.0), uN - 1.0), b = min(floor(gc), max(uN - 2.0, vec2(0.0))), t = gc - b; ivec2 ib = ivec2(b);",
+      "  vec2 a = fF(ib), bb = fF(ib + ivec2(1, 0)), c = fF(ib + ivec2(0, 1)), d = fF(ib + ivec2(1, 1));",
+      "  vec4 w = vec4((1.0 - t.x) * (1.0 - t.y) * a.y, t.x * (1.0 - t.y) * bb.y, (1.0 - t.x) * t.y * c.y, t.x * t.y * d.y);",
+      "  float W = w.x + w.y + w.z + w.w; vec2 nr = fF(ivec2(floor(gc + 0.5)));",
+      "  return vec4(W > 0.0 ? (w.x * a.x + w.y * bb.x + w.z * c.x + w.w * d.x) / W : nr.x, nr.y, min(min(a.y, bb.y), min(c.y, d.y)), nr.x);",
+      "}"].join("\n") + "\n";
+    var VS = HEAD + "in vec2 aP;\nvoid main() { gl_Position = vec4(aP, 0.0, 1.0); }\n";
+    var FS_FIELD = HEAD + COMMON + [
+      "uniform sampler2D uMap;",
+      "uniform float uSmooth;",
+      "void main() {",
+      "  vec2 g = uWin.xy + gl_FragCoord.xy * uWin.zw; vec4 s = samp(g);",
+      /* each sample owns half a step to either side; the picture ends there, over one pixel */
+      "  vec2 e = min(g + 0.5, uN - 0.5 - g) / abs(uWin.zw);",
+      "  float al = s.y * clamp(min(e.x, e.y) + 0.5, 0.0, 1.0), t = uSmooth > 0.5 ? s.x : s.w;",
+      "  o = vec4(texture(uMap, vec2(clamp(t, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb * al, al);",
+      "}"].join("\n") + "\n";
+    var FS_LINES = HEAD + COMMON + [
+      "uniform float uLev[" + MAXL + "];",
+      "uniform int uNL;",
+      "uniform float uHalf;",            /* half the width of a line, in pixels of the screen */
+      "uniform vec4 uCol;",
+      "void main() {",
+      "  vec2 g = uWin.xy + gl_FragCoord.xy * uWin.zw; vec4 s = samp(g); float t = s.x;",
+      "  float d = 1e9; for (int i = 0; i < " + MAXL + "; i++) { if (i >= uNL) break; d = min(d, abs(t - uLev[i])); }",
+      "  float gr = length(vec2(dFdx(t), dFdy(t)));",
+      /* no line where the values are level over a whole patch, where a sample is missing, or outside the samples */
+      "  float cov = (1.0 - smoothstep(uHalf - 0.5, uHalf + 0.5, d / max(gr, 1e-30))) * smoothstep(2e-6, 2e-5, gr) * step(0.5, s.z);",
+      "  vec2 e = min(g, uN - 1.0 - g) / abs(uWin.zw); cov *= clamp(min(e.x, e.y) + 0.5, 0.0, 1.0);",
+      "  float al = uCol.a * cov;",
+      "  o = vec4(uCol.rgb * al, al);",
+      "}"].join("\n") + "\n";
+    function compile(fs) {
+      var p = gl.createProgram();
+      [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, fs]].forEach(function (d) {
+        var sh = gl.createShader(d[0]);
+        gl.shaderSource(sh, d[1]); gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) || "shader");
+        gl.attachShader(p, sh);
+      });
+      gl.bindAttribLocation(p, 0, "aP");
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "link");
+      var U = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (var i = 0; i < n; i++) { var nm = gl.getActiveUniform(p, i).name; U[nm.replace(/\[0\]$/, "")] = gl.getUniformLocation(p, nm); }
+      return { p: p, U: U };
+    }
+    function texture(filter) {
+      var t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    }
+    function init() {
+      if (gl || dead || disabled || !hasDOM) return !!gl;
+      try {
+        if (!cvs) {
+          cvs = document.createElement("canvas");
+          cvs.addEventListener("webglcontextlost", function (e) { e.preventDefault(); gl = null; });
+          cvs.addEventListener("webglcontextrestored", function () { dead = false; });
+        }
+        gl = cvs.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
+        if (!gl) throw new Error("no WebGL 2");
+        progF = compile(FS_FIELD); progC = compile(FS_LINES);
+        /* a software renderer draws a still well but is too slow for one picture after another */
+        var dbg = gl.getExtension("WEBGL_debug_renderer_info"), who = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+        slow = /swiftshader|llvmpipe|software|basic render/i.test(who);
+        MAXT = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        quad = gl.createVertexArray(); gl.bindVertexArray(quad);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        texF = texture(gl.NEAREST); texM = texture(gl.LINEAR); lutOf = null;
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+      } catch (err) { gl = null; dead = true; }
+      return !!gl;
+    }
+    /* any color the canvas understands, as r, g, b, a in 0…1 */
+    function rgba(css) {
+      if (!probe) { probe = document.createElement("canvas"); probe.width = probe.height = 1; }
+      var c = probe.getContext("2d", { willReadFrequently: true });
+      c.clearRect(0, 0, 1, 1); c.fillStyle = "#000"; c.fillStyle = css; c.fillRect(0, 0, 1, 1);
+      var d = c.getImageData(0, 0, 1, 1).data, a = d[3] / 255;
+      return a > 0 ? [d[0] / 255, d[1] / 255, d[2] / 255, a] : [0, 0, 0, 0];
+    }
+    /* one picture: P the plot, which program, data on nx by ny samples that sit
+       at the pixels Xa…Xb across and Ya…Yb up (first and last sample), lo and span
+       of the fractions, and set(U) for what only this program needs */
+    function paint(P, which, data, nx, ny, Xa, Xb, Ya, Yb, lo, span, alpha, set) {
+      var t0 = performance.now();
+      if (!init() || nx < 2 || ny < 2 || nx > MAXT || ny > MAXT || !(Xb !== Xa) || !(Yb !== Ya)) return false;
+      /* a slow card gets a few pictures in a row (a map and its contours), not a stream of them */
+      if (t0 - last > 300) recent = 0;
+      if (slow && recent >= 4) { last = t0; return false; }
+      recent++;
+      try {
+        var prog = which === "field" ? progF : progC;
+        var d = P.dpr, r = P.r, W = P.cv.width, H = P.cv.height;
+        var x = Math.max(0, Math.floor(r.x0 * d)), y = Math.max(0, Math.floor(r.y0 * d));
+        var w = Math.min(W, Math.ceil(r.x1 * d)) - x, h = Math.min(H, Math.ceil(r.y1 * d)) - y;
+        if (w < 1 || h < 1) return false;
+        /* the hidden picture only grows, so figures of different sizes do not keep resizing it */
+        if (cvs.width < w || cvs.height < h) { cvs.width = Math.max(cvs.width, w); cvs.height = Math.max(cvs.height, h); }
+        var n = nx * ny, inv = 1 / span, k, v;
+        if (!buf || buf.length < 2 * n) buf = new Float32Array(2 * n);
+        for (k = 0; k < n; k++) {
+          v = data[k];
+          if (v !== v || v === Infinity || v === -Infinity) { buf[2 * k] = 0; buf[2 * k + 1] = 0; }
+          else { buf[2 * k] = (v - lo) * inv; buf[2 * k + 1] = 1; }
+        }
+        gl.viewport(0, 0, w, h); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, h);
+        gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.useProgram(prog.p);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texF);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, nx, ny, 0, gl.RG, gl.FLOAT, buf, 0);
+        gl.uniform1i(prog.U.uF, 0); gl.uniform2f(prog.U.uN, nx, ny);
+        /* pixel (fx, fy) of the hidden picture is the point (x + fx, y + h − fy)/dpr of the figure */
+        var kx = (nx - 1) / (Xb - Xa), ky = (ny - 1) / (Yb - Ya);
+        gl.uniform4f(prog.U.uWin, (x / d - Xa) * kx, ((y + h) / d - Ya) * ky, kx / d, -ky / d);
+        set(prog.U, d);
+        gl.bindVertexArray(quad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.bindVertexArray(null);
+        gl.flush();
+        var c = P.ctx;
+        P.clip(); c.save();
+        c.globalAlpha = alpha; c.imageSmoothingEnabled = false;
+        c.drawImage(cvs, 0, cvs.height - h, w, h, x / d, y / d, w / d, h / d);
+        c.restore(); P.unclip();
+        last = performance.now();
+        if (last - t0 > 45) { if (++times >= 3) slow = true; } else times = 0;
+        return !gl.isContextLost();
+      } catch (err) { if (typeof console !== "undefined" && /[?&]gl=debug(&|$)/.test(location.search)) console.error(err); return false; }
+    }
+    return {
+      field: function (P, data, nx, ny, o, lut, lo, span, Xa, Xb, Ya, Yb) {
+        return paint(P, "field", data, nx, ny, Xa, Xb, Ya, Yb, lo, span, o.alpha != null ? o.alpha : 1, function (U) {
+          gl.activeTexture(gl.TEXTURE1);
+          if (lutOf !== lut) {
+            var px = new Uint8Array(256 * 4);
+            for (var i = 0; i < 256; i++) { px[4 * i] = lut[3 * i]; px[4 * i + 1] = lut[3 * i + 1]; px[4 * i + 2] = lut[3 * i + 2]; px[4 * i + 3] = 255; }
+            gl.bindTexture(gl.TEXTURE_2D, texM);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            lutOf = lut;
+          }
+          gl.bindTexture(gl.TEXTURE_2D, texM); gl.uniform1i(U.uMap, 1);
+          gl.uniform1f(U.uSmooth, o.smooth !== false ? 1 : 0);
+        });
+      },
+      lines: function (P, data, nx, ny, levels, o, Xa, Xb, Ya, Yb) {
+        if (levels.length > MAXL || !levels.length) return false;
+        var lo = Infinity, hi = -Infinity, n = nx * ny, k, v;
+        for (k = 0; k < n; k++) { v = data[k]; if (v === v && v !== Infinity && v !== -Infinity) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+        if (!(hi > lo)) return false;
+        var col = rgba(o.color || P.pal.ink), span = hi - lo;
+        return paint(P, "lines", data, nx, ny, Xa, Xb, Ya, Yb, lo, span, o.alpha != null ? o.alpha : 0.55, function (U, d) {
+          var lev = new Float32Array(MAXL);
+          for (var i = 0; i < levels.length; i++) lev[i] = (levels[i] - lo) / span;
+          gl.uniform1fv(U.uLev, lev); gl.uniform1i(U.uNL, levels.length);
+          gl.uniform1f(U.uHalf, 0.5 * (o.width || 1) * d);
+          gl.uniform4f(U.uCol, col[0], col[1], col[2], col[3]);
+        });
+      }
+    };
+  })();
+
   /* a heat map. data[j*nx + i] is the value at x_i, y_j with j = 0 at y0
      (the bottom). o: x0, x1, y0, y1 (data extent; default the axes), map,
      lo, hi, nodes (true: samples sit on the edges of the extent), smooth,
-     alpha. Values that are not finite are drawn transparent. */
+     alpha, gl (false: always the canvas). Values that are not finite are
+     drawn transparent. */
   Plot.prototype.field = function (data, nx, ny, o) {
     o = o || {};
     var cm = typeof o.map === "object" ? o.map : K.cmap(o.map || "heat"), lut = cm.lut;
     var lo = o.lo != null ? o.lo : 0, hi = o.hi != null ? o.hi : 1, span = hi - lo || 1;
+    if (o.gl !== false && hasDOM) {
+      /* where the first and the last sample sit on the figure, across and up */
+      var gx0 = this.X(o.x0 != null ? o.x0 : this.x.min), gx1 = this.X(o.x1 != null ? o.x1 : this.x.max);
+      var gy0 = this.Y(o.y0 != null ? o.y0 : this.y.min), gy1 = this.Y(o.y1 != null ? o.y1 : this.y.max);
+      if (o.nodes === false) {
+        var ex = 0.5 * (gx1 - gx0) / nx, ey = 0.5 * (gy1 - gy0) / ny;
+        gx0 += ex; gx1 -= ex; gy0 += ey; gy1 -= ey;
+      }
+      if (GLF.field(this, data, nx, ny, o, lut, lo, span, gx0, gx1, gy0, gy1)) return this;
+    }
     var off = this._off || (this._off = document.createElement("canvas"));
     if (off.width !== nx || off.height !== ny) { off.width = nx; off.height = ny; }
     var octx = off.getContext("2d"), img = octx.createImageData(nx, ny), px = img.data;
@@ -1586,6 +1789,9 @@
     var y0 = o.y0 != null ? o.y0 : this.y.min, y1 = o.y1 != null ? o.y1 : this.y.max;
     var hx = (x1 - x0) / (nx - 1), hy = (y1 - y0) / (ny - 1), c = this.ctx, self = this;
     var a, b, d, e, X, Y, lev;
+    /* one plain color and solid lines: the graphics card can draw them */
+    if (o.gl !== false && hasDOM && typeof o.color !== "function" && !(o.dash && o.dash.length) &&
+        GLF.lines(this, data, nx, ny, Array.isArray(levels) ? levels : [levels], o, this.X(x0), this.X(x1), this.Y(y0), this.Y(y1))) return this;
     function px(k) { return k === 0 ? X + hx * (lev - a) / (b - a) : k === 1 ? X + hx : k === 2 ? X + hx * (lev - d) / (e - d) : X; }
     function py(k) { return k === 0 ? Y : k === 1 ? Y + hy * (lev - b) / (e - b) : k === 2 ? Y + hy : Y + hy * (lev - a) / (d - a); }
     function seg(k, m) { c.moveTo(self.X(px(k)), self.Y(py(k))); c.lineTo(self.X(px(m)), self.Y(py(m))); }
