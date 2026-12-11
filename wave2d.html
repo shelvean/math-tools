@@ -118,7 +118,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         <ul class="k-checks">
           <li class="k-check" id="ck-stab"><span class="k-dot"></span><span class="what" id="ck-stab-what">Stability of the time step</span><span class="num"></span><span class="sub"></span></li>
           <li class="k-check" id="ck-energy"><span class="k-dot"></span><span class="what">Energy: \(E(t)\) against \(E(0) + W(t) - L(t)\)</span><span class="num"></span><span class="sub"></span></li>
-          <li class="k-check" id="ck-exact"><span class="k-dot"></span><span class="what">Against the exact solution, at eight times</span><span class="num"></span><span class="sub"></span></li>
+          <li class="k-check" id="ck-exact"><span class="k-dot"></span><span class="what" id="ck-exact-what">Against the exact solution, at eight times</span><span class="num"></span><span class="sub"></span></li>
+          <li class="k-check" id="ck-agree" hidden><span class="k-dot"></span><span class="what">Exact against Trefftz, at eight times</span><span class="num"></span><span class="sub"></span></li>
           <li class="k-check" id="ck-half"><span class="k-dot"></span><span class="what" id="ck-half-what">Against half the resolution, at eight times</span><span class="num"></span><span class="sub"></span></li>
         </ul>
       </section>
@@ -194,6 +195,12 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         <div class="k-field"><label for="r-N">Resolution, \(N\)</label><output></output><input type="range" id="r-N" min="40" max="320" step="8" value="240"></div>
         <p class="k-hint" id="method-hint"></p>
       </div>
+
+      <div class="k-group">
+        <p class="k-gtitle">The benchmark</p>
+        <div class="k-seg" id="seg-bench" aria-label="Solution to check against"><button data-value="exact" aria-checked="true">Exact</button><button data-value="trefftz">Trefftz</button></div>
+        <p class="k-hint" id="bench-hint"></p>
+      </div>
     </aside>
   </div>
 
@@ -222,7 +229,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       \[ u = \sum_k \Bigl(a_k\cos\omega_k t + b_k\,\frac{\sin\omega_k t}{\omega_k}\Bigr)\,\varphi_k(x,y), \qquad -\Delta\varphi_k = \lambda_k\varphi_k, \qquad \omega_k = c\sqrt{\lambda_k}, \]
       <p>where \(a_k\) and \(b_k\) are the coefficients of \(u_0\) and \(v_0\) in the orthogonal modes \(\varphi_k\). For the rectangle \(0 < x < a\), \(0 < y < b\) the modes are \(\sin(n\pi x/a)\sin(m\pi y/b)\) at a rigid edge and \(\cos(n\pi x/a)\cos(m\pi y/b)\) at a free one, with \(\omega = c\pi\sqrt{(n/a)^2 + (m/b)^2}\); the tool finds the coefficients by the discrete sine or cosine transform on 512 points each way. For the disk \(r < a\) the modes are \(J_m(j\,r/a)\cos m\theta\) and \(J_m(j\,r/a)\sin m\theta\), where \(j\) runs over the zeros of \(J_m\) for a rigid edge and of \(J_m'\) for a free one, and \(\omega = cj/a\). The coefficients come from Gauss quadrature in \(r\) and the FFT in \(\theta\), and the series is extended until its last modes hold less than \(10^{-13}\) of the energy. A free edge also has the mode \(\varphi = 1\) with \(\omega = 0\), the drift \(a + bt\) of the mean.</p>
       <p>In free space the tool solves on a square of side \(P = 1.08\,(W + cT) + 0.1\,W\), where \(W\) is the size of the window, made periodic. Each Fourier mode \(e^{i(k_x x + k_y y)}\) turns at \(\omega = c\,|k|\). The square is so large that a wave which wraps around it cannot come back into the window before \(t = T\), so inside the window the periodic solution is the solution in the whole plane. The grid is refined until the part of the spectrum beyond two thirds of the highest frequency holds less than \(10^{-13}\) of the energy, and the values at the check points are summed from the modes directly.</p>
-      <p>The checks compare the method with the exact solution at a lattice of points 48 spacings across the box of the shape, kept 1.5% of its size away from the edge (for the disk, 24 radii by 64 angles), at the times \(T/8, 2T/8, \ldots, T\). The number is the largest difference over the eight times, relative to the largest size of the exact solution.</p>
+      <p>The checks compare the method with the benchmark, the exact solution or the <a href="#trefftz">Trefftz solution</a>, at a lattice of points 48 spacings across the box of the shape, kept 1.5% of its size away from the edge (for the disk, 24 radii by 64 angles), at the times \(T/8, 2T/8, \ldots, T\). The number is the largest difference over the eight times, relative to the largest size of the benchmark.</p>
     </section>
     <section id="grid">
       <h2>Finite differences</h2>
@@ -244,6 +251,18 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       \[ x_k(t + \Delta t) = x_k\cos\omega_k\Delta t + \dot x_k\,\frac{\sin\omega_k\Delta t}{\omega_k} + \int_0^{\Delta t} \frac{\sin\omega_k(\Delta t - s)}{\omega_k}\,F_k(t + s)\,ds, \]
       <p>with the integral of Duhamel by the two-point Gauss rule. Without a force this is exact for any step: there is no stability limit and no error in time, only the error of the modes themselves. An absorbing edge couples the modes through \(C\), which has low rank, \(C = UU^{\mathsf T}\), with one column for each function along the edge. Then the two-stage Gauss method, implicit, A-stable and of fourth order, carries the modes together, and the solve in each step is reduced by the formula of Sherman, Morrison and Woodbury to a small system the size of the rank. Both steps keep an exact account of the energy, through the velocities at the two Gauss nodes \(t + \bigl(\tfrac12 \mp \tfrac{\sqrt3}{6}\bigr)\Delta t\): for the Gauss method these are the stage values, and for the exact turn they are the mean of the state turned forward from \(t\) and back from \(t + \Delta t\). A region \(g > 0\) has no such coordinates, so it is solved by finite differences. In free space the spectral method is the Fourier solution itself.</p>
     </section>
+    <section id="trefftz">
+      <h2>The Trefftz benchmark</h2>
+      <p>Under <b>The benchmark</b>, <b>Trefftz</b> solves the same problem a second, independent way, usually to far higher accuracy than the methods above. Where no exact solution is known, with a force, an absorbing edge or a shape other than the rectangle and the disk, it is the benchmark. It depends only on the problem, not on the method or \(N\), so it runs once for each problem, beside the method, in seconds.</p>
+      <p>In the plane there is no formula like d’Alembert’s, but there are polynomials that solve the wave equation exactly. If \(p\) and \(q\) are polynomials in \(x\) and \(y\), then</p>
+      \[ u = \sum_{k \ge 0} \frac{t^{2k}}{(2k)!}\,(c^2\Delta)^k p \;+\; \frac{t^{2k+1}}{(2k+1)!}\,(c^2\Delta)^k q \]
+      <p>solves \(u_{tt} = c^2\Delta u\) with \(u = p\) and \(u_t = q\) at \(t = 0\), and the sum ends, because each \(\Delta\) lowers the degree by two. With \(p\) of degree \(Q\) and \(q\) of degree \(Q - 1\) these are all the solutions that are polynomials of degree \(Q\) in \(x\), \(y\) and \(t\), \((Q + 1)^2\) of them; the tool builds them from products of Legendre polynomials, which keeps them well conditioned. A force adds a particular solution of the same kind, a polynomial whose \(u_{tt} - c^2\Delta u\) is the best fit of \(f\) of degree \(Q - 2\).</p>
+      <p>Space-time is cut into tents. Over a grid of triangles of side \(h\), each node in turn raises the time front over the triangles around it while its neighbors keep theirs, and the piece of space-time between the old front and the new one is the node’s tent. A front may be no steeper than \(1/c\), the slope of the waves in space-time, and the tool keeps it to 0.9 of that, so everything a tent needs comes up through its floor, from the tents below or from \(u_0\) and \(v_0\). The nodes fall into three colors, \((i + j) \bmod 3\), and no two of one color share a triangle, so a whole color rises at once. In each tent the solution is one Trefftz polynomial, whose velocity \(u_t\) and gradient \(\nabla u\) take their values on the floor from below through the upwind flux of discontinuous Galerkin methods. Because exact solutions keep their energy, and so do their sums, inside the shape this makes the tent’s polynomial the closest one, in the energy that flows through the floor, to the wave that comes up through it. The tents are solved one at a time, each by a small system whose matrix depends only on its shape and is factored once, and the scheme can lose energy but never gain it: it is stable for every tent.</p>
+      <p>At the edge the sides of a tent stand upright in space-time, and the condition enters through the flux there. At a rigid edge \(u_t = 0\) and at a free one \(\partial u/\partial n = 0\), each held by a penalty that takes out only the energy of what breaks the condition; at a free edge the penalty is small, 0.01 of the usual weight, because where the edge turns inward the polynomials cannot follow the wave, and a strong penalty damps it. An absorbing edge lets the outgoing wave through and nothing in, as the condition does. Where the edge cuts a triangle, its part inside the shape and the piece of the edge are integrated by rules that are exact for the polynomials, and the grid is shifted so that no node sits very close to the edge. In free space the tents fill a box larger than the window by \(cT/2\) on each side, with absorbing walls, so nothing the walls send back can reach the window before \(t = T\).</p>
+      <p>The tool takes degree 9 where the grid fits the edge, on the rectangle and in free space, and 7 where the edge cuts the grid, because each cut tent has a shape, and a matrix, of its own. The spacing is the coarsest on which the polynomials fit the data, over the patches of the nodes, to about \(10^{-5}\) of their size, as long as the solve should take less than about 12 seconds; past that, the finest that does, and if its error would still be over 3%, Trefftz declines. The tents carry \(u_t\) and \(\nabla u\), and \(u\) at a point is \(u_0\) plus the changes of \(u\) through the tents beneath it. The coefficients of the tents are kept, so the probe shows the Trefftz solution too.</p>
+      <p>The checks quote the error Trefftz expects of itself, the largest of three measures. The first is the fit of the data: the earliest tents start from the best fit of \(u_0\) and \(v_0\) on each patch, and the measure is ten times its relative misfit, a factor found in runs against the exact solutions, plus a small part of the misfit of the force. The second is the energy. Without a force the wave keeps its energy, less what leaves through an absorbing edge, which the tool counts; what the scheme has lost besides is the part of the wave its polynomials could not follow, and in runs against finite differences on the finest grid the error was about 1.7 times the fraction lost. With a force the energy says nothing, so at a corner where the edge turns inward the third is how far a second solve, two degrees lower, lies from the first.</p>
+      <p>On smooth data and a smooth or straight edge Trefftz agrees with the sine and cosine series of the rectangle, with the Bessel series of the drum and, at an absorbing edge, with the spectral method, to about \(6 \times 10^{-5}\). At a corner where the edge turns inward, as in the L-shaped room, the wave changes like \(r^{2/3}\) near the corner, where \(r\) is the distance from it. Its slope is infinite there and no polynomial can follow it, so Trefftz loses energy at the corner, and its error grows to about \(2 \times 10^{-3}\) at a rigid edge and \(2 \times 10^{-2}\) at a free one. It says so, and where its own error is not small beside the difference, the check gives the range in which the method’s error must lie. Functions that follow the corner, such as \(r^{2/3}\cos\tfrac23\theta\), would cure this; the tool does not have them.</p>
+    </section>
     <section id="drawing">
       <h2>How the wave is drawn</h2>
       <p>Each method writes the wave at the nodes of one lattice, 200 cells across the box of the shape, at about one frame for each 1.25 cells that a wave travels, from its own grid by cubic interpolation or from its own polynomials and modes. At most 320 frames are kept, in at most 24 MB, so the frames of a long run lie further apart. The frames are kept, so the time slider can go anywhere at once, and playing blends neighboring frames. The run plays in 8 seconds while frames are still being computed, so a long run starts to play before it ends. Where the browser has WebGL 2 the graphics card draws each pixel from the cubic spline through the lattice; <b>3D</b> draws the surface over the shape, lit from the upper left, with its height exaggerated. The color scale, and in 3D the height, stays the same through the run, so that a wave that spreads grows fainter and one that focuses grows brighter. It is set so that seven frames in ten fit within it. Up to 0.7 of the scale the colors follow \(u\) evenly, and past it they deepen ever more slowly, so that the larger values in the other frames, often the first few, keep their shape; in 3D their peaks are drawn lower than they are.</p>
@@ -252,9 +271,9 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       <h2>Things to try</h2>
       <ul>
         <li>Open <b>Elliptic mirror</b>. The pulse starts at one focus of the ellipse, and every ray from a focus reflects through the other. Play it: the circle that leaves the left focus comes back together at the right focus at \(t = 2a/c = 2.4\), where the probe sits. Then move the pulse off the focus, to \(x = -0.6\), and the rings no longer meet.</li>
-        <li>In <b>Drum</b> the spectral method agrees with the Bessel series to about \(10^{-7}\). Switch to <b>Differences</b> and to <b>Elements</b>: the errors are near \(10^{-2}\). These schemes lose no energy, so the error is one of timing: on a grid the short waves run a little slow. Lower \(N\) and the errors grow.</li>
-        <li>In <b>Open edge</b> the absorbing condition lets the wave out, and the energy falls to almost nothing. Look for the faint reflections from the corners and from the parts of the edge that the front meets at a slant. Switch to <b>Free space</b> to see the same window with no edge at all.</li>
-        <li>In <b>L-shaped room</b> the walls are hard and the energy stays. The reentrant corner scatters a wave of its own. Try <b>Rigid</b> and watch the sign of each reflection change.</li>
+        <li>In <b>Drum</b> the spectral method agrees with the Bessel series to about \(10^{-7}\). Switch to <b>Differences</b> and to <b>Elements</b>: the errors are near \(10^{-2}\). These schemes lose no energy, so the error is one of timing: on a grid the short waves run a little slow. Lower \(N\) and the errors grow. Then choose <b>Trefftz</b> under <b>The benchmark</b>: the Bessel series and Trefftz, two independent solutions, agree to about \(6 \times 10^{-5}\).</li>
+        <li>In <b>Open edge</b> the absorbing condition lets the wave out, and the energy falls to almost nothing. Look for the faint reflections from the corners and from the parts of the edge that the front meets at a slant. Switch to <b>Free space</b> to see the same window with no edge at all. No exact solution is known with an absorbing edge, and Trefftz shows what the check against half the resolution cannot: at \(N = 200\) differences are off by about 4%, not 1.3%, because at the absorbing edge their error does not yet fall fourfold when \(N\) doubles. At \(N = 320\) the two checks agree.</li>
+        <li>In <b>L-shaped room</b> the walls are hard and the energy stays. The reentrant corner scatters a wave of its own. Try <b>Rigid</b> and watch the sign of each reflection change. The benchmark is Trefftz, here at its weakest: near the corner its own error is about 0.02, so the check gives the range in which the method’s error lies. With a rigid edge it falls to about 0.002.</li>
         <li>In <b>Two sources</b> two points 1.1 apart are shaken in step, in free space, and send out rings of wavelength \(2\pi c/16 \approx 0.39\). Where the distances to the two sources differ by an odd number of half wavelengths the rings cancel, along hyperbolas that stay still: the nodal lines of the pattern. Move the probe onto one and its trace stays small.</li>
         <li>In <b>Mach cone</b> a source moves at 1.6 times the wave speed. The fronts it leaves pile up on a cone whose half-angle \(\alpha\) has \(\sin\alpha = c/v = 1/1.6\), about 39°. Behind the cone the plane keeps ringing, the two-dimensional wake. Lower the speed below 1 in the formula and the cone is gone.</li>
       </ul>
@@ -293,6 +312,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 </div></footer>
 <script src="site.js?v=3"></script>
 <script src="toolkit.js?v=1"></script>
+<script src="trefftz2d.js?v=1"></script>
 <script>
 (function () {
   "use strict";
@@ -3038,7 +3058,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     var sh = pb.sh, e = pb.edge;
     if (pb.f) return { off: "The exact solutions here are for waves without a source." };
     if (e === "space") return pb.method === "sp" ? { off: "In free space the spectral method is the Fourier solution itself, the exact solution that the other methods are checked against." } : torusExact(pb, cs);
-    if (e === "absorb") return { off: "No exact solution is known with an absorbing edge; the check against half the resolution stands in for it." };
+    if (e === "absorb") return { off: "No exact solution is known with an absorbing edge." };
     if (sh.kind === "rect") return rectExact(pb, cs);
     if (sh.kind === "disk") return diskExact(pb, cs);
     return { off: "Exact solutions are known for the rectangle and the disk, and in free space." };
@@ -3152,7 +3172,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   /* ===================================================================
      The state of the page
      =================================================================== */
-  var st = { kind: "polar", a: 2, b: 1.3, rad: 1.1, R: 1.2, c: 1, T: 2.6, edge: "rigid", method: "fd", d: 3, c1: false, N: 240, Nwant: 240, dim: "flat", px: 0.847, py: 0 };
+  var st = { kind: "polar", a: 2, b: 1.3, rad: 1.1, R: 1.2, c: 1, T: 2.6, edge: "rigid", method: "fd", d: 3, c1: false, N: 240, Nwant: 240, dim: "flat", px: 0.847, py: 0, bench: "exact" };
   /* the color bar: the values from −hi to hi in the colors the figure gives them (see knee) */
   var barMap = { css: function (t, a) { return K.cmap("tide").css(0.5 + 0.5 * knee(2 * t - 1), a); } };
   var NMAX = { fd: 320, fe: 240, bb: 96, sp: 320 };
@@ -3211,6 +3231,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   var startLater = K.debounce(startSolve, 240);
   function startSolve() {
     if (!sh || sh.bad) { res = null; return; }
+    startTrefftz();
     var key = keyOf();
     if (res && res.key === key) return;
     var hit = cacheGet(key);
@@ -3218,7 +3239,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (job && job.key === key) return;
     var pb;
     try { pb = problem(); } catch (e) { jobError = String(e && e.message || e); renderAll(); return; }
-    job = { key: key, pb: pb, j: makeJob(pb, st.N) };
+    job = { key: key, tzKey: tzKeyOf(), pb: pb, j: makeJob(pb, st.N) };
     /* a run of another shape would not fit the new outline */
     if (res && res.pb && res.pb.sh.key !== sh.key) { res = null; loop.pause(); pos = 0; }
     if (!pumping) { pumping = true; setTimeout(pump, 0); }
@@ -3249,7 +3270,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (job !== jb) return;
     var r = jb.j.res;
     if (r && res !== r) {
-      r.key = jb.key; r.pb = jb.pb; r.cs = jb.j.cs; r.method = jb.pb.method;
+      r.key = jb.key; r.tzKey = jb.tzKey; r.pb = jb.pb; r.cs = jb.j.cs; r.method = jb.pb.method;
       pos = 0; useRun(r);
     }
     if (done) { job = null; cachePut(res); }
@@ -3257,6 +3278,86 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (!done) { pumping = true; setTimeout(pump, 0); }
   }
   function busy() { return !!job; }
+
+  /* -------------------------------------------------------------------
+     The benchmark: the exact solution where one is known, else (or when
+     chosen) space-time Trefftz. Trefftz depends only on the problem, not on
+     the method or N, so it runs once per problem, in slices of its own.
+     ------------------------------------------------------------------- */
+  function exactWhy() {
+    if (!sh || sh.bad) return "";
+    if (!fnF.zero) return "force";
+    if (st.edge === "space") return methodOf() === "sp" ? "spectral" : "";
+    if (st.edge === "absorb") return "absorb";
+    return sh.kind === "rect" || sh.kind === "disk" ? "" : "shape";
+  }
+  function exactOff() { return exactWhy() || (res && res.exact && res.exact.off && res.key === keyOf() ? "failed" : ""); }
+  function effBench() { return exactOff() ? "trefftz" : st.bench; }
+  function tzKeyOf() { return [sh.key, st.edge, st.c, st.T, texOf(fnU), texOf(fnV), texOf(fnF)].join("|"); }
+  var tz = { key: "", job: null, sol: null, err: "" }, tzKeep = [], tzPumping = false;
+  function startTrefftz() {
+    if (!sh || sh.bad || effBench() !== "trefftz") return;
+    var key = tzKeyOf(), i;
+    if (tz.key === key) return;
+    for (i = 0; i < tzKeep.length; i++) if (tzKeep[i].key === key) { tz = tzKeep[i]; return; }
+    tz = { key: key, job: null, sol: null, err: "", t0: now() };
+    try {
+      var pb = problem(), cs = checkSet(pb), times = [];
+      for (i = 1; i <= 8; i++) times.push(st.T * i / 8);
+      tz.job = K.trefftz.wave2d({ sh: sh, edge: st.edge, c: st.c, T: st.T, u0: pb.u0, v0: pb.v0, f: pb.f, px: cs.px, py: cs.py, times: times },
+        { corner: !!sh.corner && st.edge !== "space" });
+    } catch (e) { tz.err = e && e.message ? e.message : String(e); return; }
+    if (!tzPumping) { tzPumping = true; setTimeout(tzPump, 0); }
+  }
+  function tzPump() {
+    tzPumping = false;
+    var t = tz, j = t.job, done = false;
+    if (!j) return;
+    try { done = j.advance(now() + 24); }
+    catch (e) { t.job = null; t.err = e && e.message ? e.message : String(e); scheduleRender(); return; }
+    if (done) {
+      t.job = null; t.sol = j;
+      tzKeep = tzKeep.filter(function (s) { return s.key !== t.key; }); tzKeep.unshift(t); if (tzKeep.length > 2) tzKeep.length = 2;
+      probeCache.exKey = ""; scheduleRender();
+      return;
+    }
+    scheduleRender();
+    tzPumping = true; setTimeout(tzPump, 0);
+  }
+  /* the Trefftz solution of the run on show, once it is ready */
+  function tzFor(r) { return r && tz.key === r.tzKey && tz.sol && !tz.sol.plan.off ? tz.sol : null; }
+  function exactName() {
+    if (res && res.exact && res.exact.what && res.key === keyOf()) return res.exact.what;
+    if (st.edge === "space") return "the Fourier solution in free space";
+    return sh.kind === "disk" ? "the Bessel series" : st.edge === "rigid" ? "the sine series" : "the cosine series";
+  }
+  function paintBench() {
+    var why = exactOff(), b = K.$('#seg-bench [data-value="exact"]'), el = K.$("#bench-hint"), t = "";
+    if (why) startTrefftz();
+    b.disabled = !!why; b.style.opacity = why ? "0.42" : ""; b.style.cursor = why ? "not-allowed" : "";
+    segBench.set(why ? "trefftz" : st.bench, false);
+    if (!sh || sh.bad) t = "";
+    else if (!why && st.bench === "exact") t = "The exact solution, " + exactName() + ", at the check points.";
+    else {
+      t = why === "force" ? "The exact solutions here are for waves without a source, so the benchmark is Trefftz. "
+        : why === "absorb" ? "No exact solution is known with an absorbing edge, so the benchmark is Trefftz. "
+        : why === "shape" ? "Exact solutions are known for the rectangle and the disk, so here the benchmark is Trefftz. "
+        : why === "spectral" ? "In free space the spectral method is the Fourier solution itself, so the benchmark is Trefftz. "
+        : why ? (res && res.exact && res.exact.off ? res.exact.off.replace(/\.$/, "") : "The exact solution is not available here") + ", so the benchmark is Trefftz. " : "";
+      var cur = tz.key === tzKeyOf() ? tz : null, P2 = cur && (cur.sol || cur.job) ? (cur.sol || cur.job).plan : null;
+      if (cur && cur.err) t += "Trefftz failed: " + cur.err;
+      else if (P2 && P2.off) t += P2.off;
+      else {
+        t += "Polynomials that solve the wave equation exactly, on tents in space-time";
+        if (P2) t += ": degree " + P2.Q + " on a grid of spacing " + K.fmt(P2.h, 2);
+        if (cur && cur.sol) {
+          var I = cur.sol.info;
+          t += ". Its own error is about " + K.fmt(I.est, 1) + (I.by === "corner" ? ", most of it from the corner where the edge turns inward" : I.by === "energy" ? ", from the energy it loses" : "") + "; it took " + K.fmt(I.ms / 1000, 2) + " s.";
+        } else t += ". Solving.";
+      }
+    }
+    if (el.textContent !== t) el.textContent = t;
+  }
 
   /* ===================================================================
      The wave at the playback position
@@ -3873,13 +3974,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       for (k = 0; k < res.nf; k++) { var o = k * nl, s = 0; for (a = 0; a < 16; a++) s += w[a] * Fr[o + idx[a]]; ts[k] = frameTime(k); u[k] = s; }
       probeCache.key = key; probeCache.ts = ts; probeCache.u = u;
     }
-    var ex = res.exact;
-    if (ex && !ex.off && ex.probe) {
-      var ek = res.key + "|" + st.px + "|" + st.py;
+    var ex = res.exact, useTz = effBench() === "trefftz", tsol = useTz ? tzFor(res) : null;
+    if (useTz ? tsol && tsol.at : ex && !ex.off && ex.probe) {
+      var ek = res.key + "|" + (useTz ? "tz" : "ex") + "|" + st.px + "|" + st.py;
       if (probeCache.exKey !== ek) {
         var all = new Float64Array(res.NF + 1);
         for (var q = 0; q <= res.NF; q++) all[q] = frameTime(q);
-        probeCache.ex = ex.probe(st.px, st.py, all); probeCache.exKey = ek;
+        probeCache.ex = useTz ? tsol.at(st.px, st.py, all) : ex.probe(st.px, st.py, all); probeCache.exKey = ek;
       }
     } else { probeCache.ex = null; probeCache.exKey = ""; }
     return probeCache;
@@ -3904,13 +4005,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       Pp.vline(nowT(), { color: pal.axis, width: 1 });
     }
     K.$("#probe-sub").textContent = "x = " + K.fmt(st.px, 3, { trim: true }) + ", y = " + K.fmt(st.py, 3, { trim: true });
-    Pp.cv.setAttribute("aria-label", "The wave at the probe, (" + K.fmt(st.px, 3) + ", " + K.fmt(st.py, 3) + "), from t = 0 to " + K.fmt(T, 3) + (tr && tr.ex ? ", with the exact solution as a band." : "."));
+    Pp.cv.setAttribute("aria-label", "The wave at the probe, (" + K.fmt(st.px, 3) + ", " + K.fmt(st.py, 3) + "), from t = 0 to " + K.fmt(T, 3) + (tr && tr.ex ? ", with " + (effBench() === "trefftz" ? "Trefftz" : "the exact solution") + " as a band." : "."));
   }
   function probePointer(ev, Pp) {
     var tr = probeTrace();
     if (!tr || ev.type === "leave" || !ev.inside) { probeTip.hide(); return; }
     var k = K.clamp(Math.round(ev.x / res.T * res.NF), 0, tr.u.length - 1), txt = "t = " + K.fmt(frameTime(k), 3) + " · u = " + K.fmt(tr.u[k], 3);
-    if (tr.ex) txt += " · exact " + K.fmt(tr.ex[k], 3);
+    if (tr.ex) txt += (effBench() === "trefftz" ? " · Trefftz " : " · exact ") + K.fmt(tr.ex[k], 3);
     probeTip.show(ev.px, ev.py, txt);
     if (ev.type === "down" || (ev.type === "move" && ev.buttons)) seek(k);
   }
@@ -3950,8 +4051,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       { label: "Its kinetic part", color: pal.series[1], kind: "sw" },
       { label: tracked ? "\\(E(0) + W - L\\)" : "\\(E(0)\\)", color: pal.ink, kind: "band" }
     ]);
-    var ex = res && res.exact && !res.exact.off;
-    K.ui.legend("#leg-probe", [{ label: methodName(), color: pal.series[1], kind: "line" }].concat(ex ? [{ label: "Exact", color: pal.ink, kind: "band" }] : []));
+    var tr = res ? probeTrace() : null;
+    K.ui.legend("#leg-probe", [{ label: methodName(), color: pal.series[1], kind: "line" }].concat(tr && tr.ex ? [{ label: effBench() === "trefftz" ? "Trefftz" : "Exact", color: pal.ink, kind: "band" }] : []));
     K.$("#energy-title").textContent = space ? "Energy in the window" : "Energy";
   }
   var NAMES = { fd: "Finite differences", fe: "Finite elements", bb: "Bernstein–Bézier", sp: "Spectral" };
@@ -3984,8 +4085,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   }
   var CHECKS = ["#ck-stab", "#ck-energy", "#ck-exact", "#ck-half"];
   function renderChecks() {
+    paintBench();
     if (!sh || sh.bad || !res) {
       CHECKS.forEach(function (c) { K.ui.check(c, "off", busy() ? "…" : "—", busy() ? "Solving." : sh && !sh.bad ? "Needs a solution." : "Needs a valid shape."); });
+      K.$("#ck-agree").hidden = true;
       return;
     }
     var edge = res.pb.edge, sp = res.kind === "sp";
@@ -4013,13 +4116,37 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       K.ui.check("#ck-energy", rel <= 1e-9 ? "ok" : rel <= 1e-6 ? "warn" : "bad", K.fmt(Math.max(rel, 1e-17), 1),
         "The largest |E − E(0) − W + L| over the frames, relative to the largest energy. The method keeps an exact account of its own energy" + (parts.length ? ", with " + parts.join(" and ") + " at t = " + K.fmt(res.T, 3) : "") + ".");
     }
-    /* the exact solution */
-    var ex = res.exact;
-    if (!ex) K.ui.check("#ck-exact", "off", "…", res.done ? "Finding the exact solution." : "Waiting for the run.");
+    /* the benchmark: the exact solution, or Trefftz */
+    var ex = res.exact, useTz = effBench() === "trefftz", ts = tzFor(res), cur = tz.key === res.tzKey ? tz : null;
+    K.$("#ck-exact-what").textContent = useTz ? "Against Trefftz, at eight times" : "Against the exact solution, at eight times";
+    if (useTz) {
+      if (cur && cur.err) K.ui.check("#ck-exact", "off", "—", "Trefftz failed: " + cur.err);
+      else if (cur && cur.sol && cur.sol.plan.off) K.ui.check("#ck-exact", "off", "—", cur.sol.plan.off);
+      else if (cur && cur.job) K.ui.check("#ck-exact", "off", Math.floor(100 * cur.job.progress()) + "%", "Solving by Trefftz.");
+      else if (!ts) K.ui.check("#ck-exact", "off", "…", "Waiting for Trefftz.");
+      else if (!res.done || res.chk.length < 8) K.ui.check("#ck-exact", "off", "…", "Waiting for the run.");
+      else {
+        /* the method's own error lies within te of the difference */
+        var rt = relDiff(res.chk, ts.vals), te = ts.info.est;
+        K.ui.check("#ck-exact", K.ui.agree(Math.max(0, rt - te), 0.02), K.fmt(rt, 2), "The largest difference at " + ts.vals[0].length + " points over the eight times, relative to the largest size of the Trefftz solution" +
+          (te <= 0.1 * rt ? ", whose own error, about " + K.fmt(te, 1) + ", is far smaller." : ". Its own error, about " + K.fmt(te, 1) + ", is not small beside this, so the method’s error lies between " + K.fmt(Math.max(0, rt - te), 1) + " and " + K.fmt(rt + te, 1) + "."));
+      }
+    } else if (!ex) K.ui.check("#ck-exact", "off", "…", res.done ? "Finding the exact solution." : "Waiting for the run.");
     else if (ex.off) K.ui.check("#ck-exact", "off", "—", ex.off);
     else {
       var re = relDiff(res.chk, ex.vals);
       K.ui.check("#ck-exact", K.ui.agree(re, 0.02), K.fmt(re, 2), "The largest difference at " + ex.vals[0].length + " points over the eight times, relative to the largest size of " + ex.what + ".");
+    }
+    /* the two benchmarks against each other, when both exist */
+    var both = st.bench === "trefftz" && !exactOff();
+    K.$("#ck-agree").hidden = !both;
+    if (both) {
+      if (!ex || ex.off || !ts) K.ui.check("#ck-agree", "off", "…", cur && cur.job ? "Solving by Trefftz." : "Waiting for both.");
+      else {
+        var gap = relDiff(ts.vals, ex.vals), est = ts.info.est;
+        K.ui.check("#ck-agree", gap <= 3 * est ? "ok" : gap <= 30 * est ? "warn" : "bad", K.fmt(gap, 2),
+          "Two independent solutions: " + ex.what + ", and Trefftz on tents in space-time. " + (gap <= 3 * est ? "They differ by about the error Trefftz expects of itself, " : "They differ by more than the error Trefftz expects of itself, ") + K.fmt(est, 1) + ".");
+      }
     }
     /* half the resolution */
     if (res.coarseErr) K.ui.check("#ck-half", "off", "—", "N = " + res.coarseN + " could not be solved: " + errorText({ message: res.coarseErr }));
@@ -4211,6 +4338,11 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   }
   K.$$("#seg-method button").forEach(function (b) { b.style.flex = "1 0 auto"; b.style.paddingLeft = b.style.paddingRight = "0.45em"; });
   var segMethod = K.ui.seg("#seg-method", function (v) { st.method = v; fitN(); solveChanged(true); });
+  K.$$("#seg-bench button").forEach(function (b) { b.style.flex = "1 0 auto"; });
+  var segBench = K.ui.seg("#seg-bench", function (v) {
+    if (v === "exact" && exactOff()) { segBench.set("trefftz", false); return; }
+    st.bench = v; startTrefftz(); probeCache.exKey = ""; scheduleRender();
+  });
   K.ui.seg("#seg-c1", function (v) { st.c1 = v === "c1"; solveChanged(true); });
   K.ui.range("#r-d", {
     fmt: function (v) { return String(v); },
@@ -4260,6 +4392,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     fnU.set(p.u0, false); fnV.set(p.v0, false); fnF.set(p.f, false); autoData = true;
     st.edge = p.edge; segEdge.set(p.edge); showEdge();
     st.method = p.method; segMethod.set(p.method);
+    st.bench = p.bench || "exact";
     st.N = st.Nwant = p.N; fitN();
     st.px = p.probe[0]; st.py = p.probe[1];
     pos = 0;
