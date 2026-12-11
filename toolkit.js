@@ -1819,6 +1819,390 @@
     c.restore(); this.unclip();
     return this;
   };
+  /* -------------------------------------------------------------------
+     A grid of values as a surface, seen from the side
+     ------------------------------------------------------------------- */
+  /* The graphics card draws it where it can: a sheet with the samples at
+     its corners, the bilinear interpolant of the four samples around every
+     pixel for the color and the level curves, smoothed slopes (centered
+     differences, interpolated) for the light only, and ribbons of constant
+     width on the screen for the edge and for one marked row. */
+  var GLS = (function () {
+    var disabled = hasDOM && typeof location !== "undefined" && /[?&]gl=0(&|$)/.test(location.search);
+    var cvs = null, gl = null, dead = false, progS = null, progR = null, mesh = null, meshKey = "", meshN = 0, texF = null, texM = null, idF = null, lutOf = null, buf = null;
+    var slow = false, times = 0, MAXL = 24, MAXT = 0, lastPlot = null;
+    var HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
+    var COMMON = [
+      "uniform sampler2D uF;",
+      "uniform vec2 uNM, uInvH;",        /* cells across and up, and one over their sides */
+      "vec4 fF(ivec2 p) { return texelFetch(uF, clamp(p, ivec2(0), textureSize(uF, 0) - 1), 0); }",
+      /* value as a fraction of the color range, slopes per cell, and whether the samples are there */
+      "vec4 field(vec2 w) {",
+      "  vec2 g = clamp(w * uInvH, vec2(0.0), uNM), b = min(floor(g), uNM - 1.0), t = g - b; ivec2 ib = ivec2(b);",
+      "  return mix(mix(fF(ib), fF(ib + ivec2(1, 0)), t.x), mix(fF(ib + ivec2(0, 1)), fF(ib + ivec2(1, 1)), t.x), t.y);",
+      "}",
+      "uniform vec4 uRot, uScr, uCen, uView;", /* turn and tilt; center on the page, scale, height; center of the base; the part of the page drawn */
+      "uniform vec2 uAB;",
+      "uniform float uDepth;",
+      "vec3 screen(vec2 w) {",
+      "  float z = uScr.w * (clamp(field(w).x, 0.0, 1.0) - 0.5);",
+      "  vec2 d = w - uCen.xy; float a = d.x * uRot.x + d.y * uRot.y, b = -d.x * uRot.y + d.y * uRot.x;",
+      "  return vec3(uScr.x + uScr.z * a, uScr.y - uScr.z * (b * uRot.z + z * uRot.w), -(z * uRot.z - b * uRot.w) * uDepth);",
+      "}",
+      "vec4 clipOf(vec2 p, float z) { return vec4((p.x - uView.x) * uView.z - 1.0, 1.0 - (p.y - uView.y) * uView.w, z, 1.0); }"].join("\n") + "\n";
+    var VS_S = HEAD + COMMON + "in vec2 aP;\nout vec2 vW;\nvoid main() { vec2 w = aP * uAB; vW = w; vec3 s = screen(w); gl_Position = clipOf(s.xy, s.z); }\n";
+    var FS_S = HEAD + COMMON + [
+      "in vec2 vW;",
+      "uniform sampler2D uMap;",
+      "uniform float uPx, uHalf;",
+      "uniform float uLev[" + MAXL + "];",
+      "uniform int uNL;",
+      "uniform vec4 uLine;",
+      "out vec4 o;",
+      "void main() {",
+      "  vec4 f = field(vW); if (f.w < 0.999) discard;",
+      "  vec2 g = f.yz * uInvH * uScr.w;",
+      "  vec3 n = normalize(vec3(-(g.x * uRot.x + g.y * uRot.y), g.x * uRot.y - g.y * uRot.x, 1.0));",
+      "  vec3 eye = vec3(0.0, -uRot.w, uRot.z), lt = normalize(vec3(-0.42, -0.36, 0.83));",
+      "  if (dot(n, eye) < 0.0) n = -n;",
+      "  float sh = 1.0 + 0.5 * (dot(n, lt) - 0.83);",
+      "  vec3 c = texture(uMap, vec2(clamp(f.x, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb;",
+      "  c = sh < 1.0 ? c * max(sh, 0.55) : mix(c, vec3(1.0), min(sh - 1.0, 0.22));",
+      "  c += 0.04 * pow(max(dot(n, normalize(lt + eye)), 0.0), 30.0);",
+      "  float d = 1e9; for (int i = 0; i < " + MAXL + "; i++) { if (i >= uNL) break; d = min(d, abs(f.x - uLev[i])); }",
+      "  float gr = length(vec2(dFdx(f.x), dFdy(f.x)));",
+      "  float cov = (1.0 - smoothstep(uHalf - 0.5, uHalf + 0.5, d / max(gr, 1e-30))) * smoothstep(1.5e-6, 1.5e-5, gr * uPx);",
+      "  o = vec4(mix(c, uLine.rgb, uLine.a * cov), 1.0);",
+      "}"].join("\n") + "\n";
+    var VS_R = HEAD + COMMON + [
+      "in vec2 aP;",
+      "in vec3 aQ;",                     /* the other end of the piece; ±1 at this end and ±2 at the far end, by the side */
+      "uniform float uWide, uV, uBias;",
+      "out float vS;",
+      "void main() {",
+      "  vec2 up = vec2(0.0, uV); vec3 s = screen((aP + up) * uAB), e = screen((aQ.xy + up) * uAB); vec2 d = e.xy - s.xy; float len = length(d);",
+      "  d = len > 1e-5 ? d / len : vec2(1.0, 0.0);",
+      "  float side = sign(aQ.z) * (uWide + 0.75), back = abs(aQ.z) > 1.5 ? -1.0 : 1.0;",
+      "  vS = side; gl_Position = clipOf(s.xy + vec2(-d.y, d.x) * side * back, s.z - uBias);",
+      "}"].join("\n") + "\n";
+    var FS_R = HEAD + "in float vS;\nuniform float uWide, uPx;\nuniform vec4 uCol;\nout vec4 o;\nvoid main() { float al = uCol.a * clamp((uWide - abs(vS)) * uPx + 0.5, 0.0, 1.0); if (al <= 0.0) discard; o = vec4(uCol.rgb * al, al); }\n";
+    function compile(vs, fs) {
+      var p = gl.createProgram();
+      [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(function (d) {
+        var sh = gl.createShader(d[0]);
+        gl.shaderSource(sh, d[1]); gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) || "shader");
+        gl.attachShader(p, sh);
+      });
+      gl.bindAttribLocation(p, 0, "aP"); gl.bindAttribLocation(p, 1, "aQ");
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "link");
+      var U = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (var i = 0; i < n; i++) { var nm = gl.getActiveUniform(p, i).name; U[nm.replace(/\[0\]$/, "")] = gl.getUniformLocation(p, nm); }
+      return { p: p, U: U };
+    }
+    function texture(filter) {
+      var t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    }
+    function again() { if (lastPlot && lastPlot.render) lastPlot.render(); }
+    function init() {
+      if (gl || dead || disabled || !hasDOM) return !!gl;
+      try {
+        if (!cvs) {
+          cvs = document.createElement("canvas");
+          cvs.addEventListener("webglcontextlost", function (e) { e.preventDefault(); gl = null; again(); });
+          cvs.addEventListener("webglcontextrestored", function () { dead = false; again(); });
+        }
+        gl = cvs.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: true, depth: true, stencil: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
+        if (!gl) throw new Error("no WebGL 2");
+        progS = compile(VS_S, FS_S); progR = compile(VS_R, FS_R);
+        var dbg = gl.getExtension("WEBGL_debug_renderer_info"), who = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+        slow = /swiftshader|llvmpipe|software|basic render/i.test(who);
+        MAXT = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        mesh = null; meshKey = "";
+        texF = texture(gl.NEAREST); texM = texture(gl.LINEAR); idF = null; lutOf = null;
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      } catch (err) { gl = null; dead = true; }
+      return !!gl;
+    }
+    function ribbon(list) {
+      var E = new Float32Array(30 * list.length), m = 0;
+      list.forEach(function (q) {
+        var x0 = q[0], y0 = q[1], x1 = q[2], y1 = q[3];
+        var c6 = [[x0, y0, x1, y1, -1], [x0, y0, x1, y1, 1], [x1, y1, x0, y0, -2], [x0, y0, x1, y1, 1], [x1, y1, x0, y0, 2], [x1, y1, x0, y0, -2]];
+        for (var t = 0; t < 6; t++) for (var u = 0; u < 5; u++) E[m++] = c6[t][u];
+      });
+      var va = gl.createVertexArray(), vb = gl.createBuffer();
+      gl.bindVertexArray(va);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, E, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 20, 8);
+      return { va: va, vb: vb, n: 6 * list.length };
+    }
+    /* the sheet: every cell cut into pieces, so that the samples are corners of the mesh */
+    function sheet(N, M) {
+      var s = Math.max(1, Math.min(6, Math.round(192 / Math.max(N, M)))), nu = N * s, nv = M * s, key = nu + "x" + nv;
+      if (meshKey === key && mesh) return;
+      var n1 = nu + 1, Pp = new Float32Array(2 * n1 * (nv + 1)), I = new Uint32Array(6 * nu * nv), i, j, q = 0;
+      for (j = 0; j <= nv; j++) for (i = 0; i <= nu; i++) { Pp[q++] = i / nu; Pp[q++] = j / nv; }
+      for (q = 0, j = 0; j < nv; j++) for (i = 0; i < nu; i++) {
+        var a = j * n1 + i, b = a + 1, c = a + n1, d = c + 1;
+        if ((i + j) & 1) { I[q++] = a; I[q++] = b; I[q++] = c; I[q++] = b; I[q++] = d; I[q++] = c; }
+        else { I[q++] = a; I[q++] = b; I[q++] = d; I[q++] = a; I[q++] = d; I[q++] = c; }
+      }
+      if (mesh) { [mesh.vb, mesh.ib, mesh.edge.vb, mesh.row.vb].forEach(function (x) { gl.deleteBuffer(x); }); [mesh.va, mesh.edge.va, mesh.row.va].forEach(function (x) { gl.deleteVertexArray(x); }); }
+      var sides = [], across = [];
+      for (i = 0; i < nu; i++) { sides.push([i / nu, 0, (i + 1) / nu, 0], [i / nu, 1, (i + 1) / nu, 1]); across.push([i / nu, 0, (i + 1) / nu, 0]); }
+      for (j = 0; j < nv; j++) sides.push([0, j / nv, 0, (j + 1) / nv], [1, j / nv, 1, (j + 1) / nv]);
+      mesh = { va: gl.createVertexArray(), vb: gl.createBuffer(), ib: gl.createBuffer() };
+      gl.bindVertexArray(mesh.va);
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb); gl.bufferData(gl.ARRAY_BUFFER, Pp, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I, gl.STATIC_DRAW);
+      mesh.edge = ribbon(sides); mesh.row = ribbon(across);
+      gl.bindVertexArray(null);
+      meshN = 6 * nu * nv; meshKey = key;
+    }
+    function upload(data, nx, ny, lo, span) {
+      var n = nx * ny, inv = 1 / span, i, j, k, v;
+      if (!buf || buf.length !== 4 * n) buf = new Float32Array(4 * n);
+      for (k = 0; k < n; k++) {
+        v = data[k];
+        if (v !== v || v === Infinity || v === -Infinity) { buf[4 * k] = 0.5; buf[4 * k + 3] = 0; }
+        else { v = (v - lo) * inv; buf[4 * k] = v < -1 ? -1 : v > 2 ? 2 : v; buf[4 * k + 3] = 1; }
+      }
+      function cl(q) { var w = buf[4 * q]; return w < 0 ? 0 : w > 1 ? 1 : w; }
+      for (j = 0; j < ny; j++) for (i = 0; i < nx; i++) {
+        k = j * nx + i;
+        var il = i > 0 ? k - 1 : k, ir = i < nx - 1 ? k + 1 : k, jl = j > 0 ? k - nx : k, jr = j < ny - 1 ? k + nx : k;
+        buf[4 * k + 1] = (cl(ir) - cl(il)) / (ir - il);
+        buf[4 * k + 2] = (cl(jr) - cl(jl)) * nx / (jr - jl);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, texF);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, nx, ny, 0, gl.RGBA, gl.FLOAT, buf);
+    }
+    return {
+      /* moving: the picture is being played or turned */
+      ok: function (moving) { return init() && !(moving && slow); },
+      /* g: the geometry worked out by Plot.surface; o: its options */
+      draw: function (P, data, nx, ny, o, g) {
+        if (!init() || nx < 2 || ny < 2 || nx > MAXT || ny > MAXT) return false;
+        try {
+          var t0 = performance.now(), d = P.dpr, r = P.r, W = P.cv.width, H = P.cv.height;
+          var x = Math.max(0, Math.floor(r.x0 * d)), y = Math.max(0, Math.floor(r.y0 * d));
+          var w = Math.min(W, Math.ceil(r.x1 * d)) - x, h = Math.min(H, Math.ceil(r.y1 * d)) - y;
+          if (w < 1 || h < 1) return false;
+          lastPlot = P;
+          if (cvs.width < w || cvs.height < h) { cvs.width = Math.max(cvs.width, w); cvs.height = Math.max(cvs.height, h); }
+          gl.viewport(0, 0, w, h); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, h);
+          gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.depthMask(true);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          var id = o.id != null ? o.id + "|" + nx + "x" + ny + "|" + g.lo + "|" + g.span : null, lut = g.lut, i;
+          gl.activeTexture(gl.TEXTURE0);
+          if (id === null || id !== idF) { upload(data, nx, ny, g.lo, g.span); idF = id; }
+          gl.activeTexture(gl.TEXTURE1);
+          if (lutOf !== lut) {
+            var px = new Uint8Array(256 * 4);
+            for (i = 0; i < 256; i++) { px[4 * i] = lut[3 * i]; px[4 * i + 1] = lut[3 * i + 1]; px[4 * i + 2] = lut[3 * i + 2]; px[4 * i + 3] = 255; }
+            gl.bindTexture(gl.TEXTURE_2D, texM);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            lutOf = lut;
+          }
+          sheet(nx - 1, ny - 1);
+          var place = function (U) {
+            gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texF); gl.uniform1i(U.uF, 0);
+            gl.uniform2f(U.uNM, nx - 1, ny - 1); gl.uniform2f(U.uInvH, (nx - 1) / g.a, (ny - 1) / g.b);
+            gl.uniform2f(U.uAB, g.a, g.b);
+            gl.uniform4f(U.uRot, g.ca, g.sa, g.se, g.ce);
+            gl.uniform4f(U.uScr, g.X0, g.Y0, g.sc, 2 * g.zmax);
+            gl.uniform4f(U.uCen, 0.5 * g.a, 0.5 * g.b, 0, 0);
+            gl.uniform4f(U.uView, x / d, y / d, 2 * d / w, 2 * d / h);
+            gl.uniform1f(U.uDepth, 0.9 / (g.R + g.zmax)); gl.uniform1f(U.uPx, d);
+          };
+          var S = progS.U, levels = o.levels || [], nl = Math.min(MAXL, levels.length), lev = new Float32Array(MAXL), lc = K.rgba(o.lineColor || P.pal.ink);
+          gl.useProgram(progS.p); place(S);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texM); gl.uniform1i(S.uMap, 1);
+          for (i = 0; i < nl; i++) lev[i] = (levels[i] - g.lo) / g.span;
+          gl.uniform1fv(S.uLev, lev); gl.uniform1i(S.uNL, nl);
+          gl.uniform1f(S.uHalf, 0.5 * (o.lineWidth || 0.9) * d);
+          gl.uniform4f(S.uLine, lc[0], lc[1], lc[2], lc[3] * (o.lineAlpha != null ? o.lineAlpha : 0.3));
+          gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND);
+          gl.bindVertexArray(mesh.va); gl.drawElements(gl.TRIANGLES, meshN, gl.UNSIGNED_INT, 0);
+          /* the ribbons over it: hidden where the sheet rises in front, blended at their own two sides */
+          var Rb = progR.U, ink = K.rgba(P.pal.ink), halo = K.rgba(P.pal.plate || "#ffffff");
+          gl.useProgram(progR.p); place(Rb);
+          gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+          var strip = function (m, wide, col, al, v, bias) {
+            gl.uniform1f(Rb.uWide, wide); gl.uniform1f(Rb.uV, v); gl.uniform1f(Rb.uBias, bias);
+            gl.uniform4f(Rb.uCol, col[0], col[1], col[2], al);
+            gl.bindVertexArray(m.va); gl.drawArrays(gl.TRIANGLES, 0, m.n);
+          };
+          strip(mesh.edge, 0.65, ink, 1, 0, 0.004);
+          if (o.row != null) {
+            var v = Math.max(0, Math.min(1, o.row / (ny - 1)));
+            strip(mesh.row, 2.1, halo, 0.85, v, 0.005);
+            strip(mesh.row, 0.8, ink, 1, v, 0.006);
+          }
+          gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+          gl.flush();
+          var c = P.ctx;
+          c.save(); c.imageSmoothingEnabled = false;
+          c.drawImage(cvs, 0, cvs.height - h, w, h, x / d, y / d, w / d, h / d);
+          c.restore();
+          if (performance.now() - t0 > 45) { if (++times >= 3) slow = true; } else times = 0;
+          return !gl.isContextLost();
+        } catch (err) { if (typeof console !== "undefined" && /[?&]gl=debug(&|$)/.test(location.search)) console.error(err); return false; }
+      }
+    };
+  })();
+  /* any color the canvas understands, as r, g, b, a in 0…1 */
+  var probe = null;
+  K.rgba = function (css) {
+    if (!hasDOM) return [0, 0, 0, 1];
+    if (!probe) { probe = document.createElement("canvas"); probe.width = probe.height = 1; }
+    var c = probe.getContext("2d", { willReadFrequently: true });
+    c.clearRect(0, 0, 1, 1); c.fillStyle = "#000"; c.fillStyle = css; c.fillRect(0, 0, 1, 1);
+    var d = c.getImageData(0, 0, 1, 1).data, a = d[3] / 255;
+    return a > 0 ? [d[0] / a / 255, d[1] / a / 255, d[2] / a / 255, a].map(function (v) { return Math.min(1, v); }) : [0, 0, 0, 0];
+  };
+  /* data[j*nx + i] as a surface over a base of sides o.a by o.b (defaults 1.6
+     by 1), the color range o.lo…o.hi taking the full height. o: map, lo, hi,
+     view {az, el}, levels, lineColor, lineAlpha, lineWidth, row (a row marked
+     by a curve across the sheet), labels (two, for the directions at the
+     lower left), id (a string that changes when data does: saves sending
+     the samples to the card again), moving (being played or turned: a slow
+     card leaves those pictures to the canvas), gl (false: the canvas).
+     Without the card the sheet is painted cell by cell from the back to the
+     front, which hides what lies behind a rise without sorting. */
+  Plot.prototype.surface = function (data, nx, ny, o) {
+    o = o || {};
+    var c = this.ctx, r = this.r, pal = this.pal, view = o.view || { az: -0.6, el: 0.58 };
+    var cm = typeof o.map === "object" ? o.map : K.cmap(o.map || "heat"), lut = cm.lut;
+    var lo = o.lo != null ? o.lo : 0, hi = o.hi != null ? o.hi : 1, span = hi - lo || 1;
+    var a = o.a || 1.6, b = o.b || 1, cx = 0.5 * a, cy = 0.5 * b, R = 0.5 * Math.hypot(a, b), zmax = o.height || 0.16 * Math.max(a, b);
+    var ca = Math.cos(view.az), sa = Math.sin(view.az), se = Math.sin(view.el), ce = Math.cos(view.el);
+    /* the scale fits the circle around the base, so turning never clips the sheet or changes its size */
+    var sc = Math.min((r.x1 - r.x0) / (2 * R), (r.y1 - r.y0) / (2 * (R * se + zmax * ce)));
+    var X0 = 0.5 * (r.x0 + r.x1), Y0 = 0.5 * (r.y0 + r.y1);
+    var g = { a: a, b: b, R: R, zmax: zmax, ca: ca, sa: sa, se: se, ce: ce, sc: sc, X0: X0, Y0: Y0, lo: lo, span: span, lut: lut };
+    var levels = o.levels || [], nl = levels.length, lw = o.lineWidth || 0.9;
+    var lcol = K.alpha(o.lineColor || pal.ink, o.lineAlpha != null ? o.lineAlpha : 0.3);
+    if (!(o.gl !== false && hasDOM && GLS.ok(!!o.moving) && GLS.draw(this, data, nx, ny, o, g))) {
+      var N = nx - 1, M = ny - 1, hx = a / N, hy = b / M, zs = 2 * zmax / span, mid = 0.5 * (lo + hi);
+      var stride = Math.max(1, Math.ceil(Math.max(N, M) / (o.moving ? 64 : 96))), row = o.row != null ? Math.round(o.row) : -1;
+      var lu = -0.42, lv = -0.36, lz = 0.83, px = new Float64Array(4), py = new Float64Array(4), pf = new Float64Array(4), bad = false;
+      var put = function (n, i, j) {
+        var f = data[j * nx + i], x = i * hx - cx, y = j * hy - cy, u = x * ca + y * sa, w = -x * sa + y * ca;
+        if (f !== f || f === Infinity || f === -Infinity) { bad = true; f = mid; }
+        var fz = f < lo ? lo : f > hi ? hi : f;
+        px[n] = X0 + sc * u; py[n] = Y0 - sc * (w * se + zs * (fz - mid) * ce); pf[n] = fz;
+      };
+      var is = [], js = [], q;
+      for (q = 0; q < N; q += stride) is.push(q);
+      for (q = 0; q < M; q += stride) { js.push(q); if (row > q && row < q + stride && row < M) js.push(row); }
+      if (-sa > 0) is.reverse();
+      if (ca > 0) js.reverse();
+      var after = function (list, k, end) { var nxt = Infinity; for (var t = 0; t < list.length; t++) if (list[t] > list[k] && list[t] < nxt) nxt = list[t]; return Math.min(end, nxt); };
+      c.save(); this.clip();
+      c.lineJoin = "round"; c.lineCap = "round";
+      for (var jj = 0; jj < js.length; jj++) {
+        var j0 = js[jj], j1 = after(js, jj, M);
+        for (var ii = 0; ii < is.length; ii++) {
+          var i0 = is[ii], i1 = Math.min(N, i0 + stride);
+          bad = false;
+          put(0, i0, j0); put(1, i1, j0); put(2, i1, j1); put(3, i0, j1);
+          if (bad) continue;
+          var mean = 0.25 * (pf[0] + pf[1] + pf[2] + pf[3]);
+          var gx = zs * ((pf[1] + pf[2]) - (pf[0] + pf[3])) / (2 * (i1 - i0) * hx), gy = zs * ((pf[2] + pf[3]) - (pf[0] + pf[1])) / (2 * (j1 - j0) * hy);
+          var gu = gx * ca + gy * sa, gv = -gx * sa + gy * ca, shade = 1 + 0.5 * ((-gu * lu - gv * lv + lz) / Math.sqrt(gx * gx + gy * gy + 1) - lz);
+          var tt = (mean - lo) / span, kk = 3 * Math.round((tt < 0 ? 0 : tt > 1 ? 1 : tt) * 255);
+          var cr = lut[kk], cg = lut[kk + 1], cb = lut[kk + 2];
+          if (shade < 1) { shade = shade < 0.55 ? 0.55 : shade; cr *= shade; cg *= shade; cb *= shade; }
+          else { shade = shade > 1.22 ? 0.22 : shade - 1; cr += (255 - cr) * shade; cg += (255 - cg) * shade; cb += (255 - cb) * shade; }
+          var col = "rgb(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + ")";
+          c.beginPath(); c.moveTo(px[0], py[0]); c.lineTo(px[1], py[1]); c.lineTo(px[2], py[2]); c.lineTo(px[3], py[3]); c.closePath();
+          c.fillStyle = col; c.fill(); c.lineWidth = 0.8; c.strokeStyle = col; c.stroke();
+          if (nl) {
+            var fmin = Math.min(pf[0], pf[1], pf[2], pf[3]), fmax = Math.max(pf[0], pf[1], pf[2], pf[3]);
+            for (var li = 0; li < nl; li++) {
+              var lev = levels[li];
+              if (lev <= fmin || lev >= fmax) continue;
+              var m = 0, ex0 = 0, ey0 = 0, ex1 = 0, ey1 = 0;
+              for (var e = 0; e < 4; e++) {
+                var e2 = (e + 1) & 3, fa = pf[e] - lev, fb = pf[e2] - lev;
+                if (fa * fb < 0 || (fa === 0 && fb !== 0)) {
+                  var t = fa / (fa - fb), ex = px[e] + t * (px[e2] - px[e]), ey = py[e] + t * (py[e2] - py[e]);
+                  if (m === 0) { ex0 = ex; ey0 = ey; } else if (m === 1) { ex1 = ex; ey1 = ey; }
+                  m++;
+                }
+              }
+              if (m === 2) { c.beginPath(); c.moveTo(ex0, ey0); c.lineTo(ex1, ey1); c.lineWidth = lw; c.strokeStyle = lcol; c.stroke(); }
+            }
+          }
+          /* the marked row, stroked with the cells on both sides of it */
+          if (j0 === row || j1 === row) {
+            var p = j0 === row ? 0 : 3, q2 = j0 === row ? 1 : 2;
+            c.beginPath(); c.moveTo(px[p], py[p]); c.lineTo(px[q2], py[q2]);
+            c.lineWidth = 3.5; c.strokeStyle = K.alpha(pal.plate || "#ffffff", 0.85); c.stroke();
+            c.lineWidth = 1.5; c.strokeStyle = pal.ink; c.stroke();
+          }
+          if (i0 === 0 || j0 === 0 || i1 === N || j1 === M) {
+            c.beginPath();
+            if (j0 === 0) { c.moveTo(px[0], py[0]); c.lineTo(px[1], py[1]); }
+            if (i1 === N) { c.moveTo(px[1], py[1]); c.lineTo(px[2], py[2]); }
+            if (j1 === M) { c.moveTo(px[2], py[2]); c.lineTo(px[3], py[3]); }
+            if (i0 === 0) { c.moveTo(px[3], py[3]); c.lineTo(px[0], py[0]); }
+            c.lineWidth = 1.3; c.strokeStyle = pal.ink; c.stroke();
+          }
+        }
+      }
+      this.unclip(); c.restore();
+    }
+    /* which way the two directions of the base point, at the lower left */
+    if (o.labels) {
+      var ox = r.x0 + 30, oy = r.y1 - 24, len = 22;
+      c.save();
+      c.lineWidth = 1.2; c.strokeStyle = pal.faint;
+      c.beginPath();
+      c.moveTo(ox, oy); c.lineTo(ox + len * ca, oy + len * sa * se);
+      c.moveTo(ox, oy); c.lineTo(ox + len * sa, oy - len * ca * se);
+      c.stroke();
+      c.restore();
+      K.text(c, o.labels[0], ox + (len + 9) * ca, oy + (len + 9) * sa * se, { size: 12, color: pal.faint, align: "center" });
+      K.text(c, o.labels[1], ox + (len + 9) * sa, oy - (len + 9) * ca * se, { size: 12, color: pal.faint, align: "center" });
+    }
+    return this;
+  };
+  /* turning a surface: drag, or the arrow keys once the figure has focus.
+     view: {az, el}, shared with Plot.surface; on(): is the surface showing.
+     Returns { set(showing), pointer(ev): call it from onPointer, moving() }. */
+  K.turner = function (plot, view, on) {
+    var at = null, cv = plot.cv;
+    function turn(daz, del) { view.az += daz; view.el = K.clamp(view.el + del, 0.18, 1.5); plot.render(); }
+    cv.addEventListener("keydown", function (e) {
+      if (!on()) return;
+      var step = { ArrowLeft: [0.12, 0], ArrowRight: [-0.12, 0], ArrowUp: [0, -0.08], ArrowDown: [0, 0.08] }[e.key];
+      if (!step) return;
+      e.preventDefault(); turn(step[0], step[1]);
+    });
+    return {
+      set: function (showing) {
+        at = null; cv.style.cursor = showing ? "grab" : "";
+        if (showing) cv.setAttribute("tabindex", "0"); else cv.removeAttribute("tabindex");
+      },
+      moving: function () { return !!at; },
+      pointer: function (ev) {
+        if (ev.type === "down") { at = [ev.px, ev.py]; try { cv.setPointerCapture(ev.e.pointerId); } catch (err) {} }
+        else if (ev.type === "move" && at && ev.buttons) { var d0 = ev.px - at[0], d1 = ev.py - at[1]; at = [ev.px, ev.py]; turn(-d0 * 0.01, d1 * 0.008); }
+        else if (ev.type !== "move") { var was = at; at = null; if (was) plot.render(); }
+      }
+    };
+  };
+
   /* a slim color bar in the right margin (make room with cbar:true) */
   Plot.prototype.colorbar = function (o) {
     o = o || {};
