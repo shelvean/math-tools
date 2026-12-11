@@ -60,6 +60,11 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 <script src="vendor/mathjax@3.2.2/es5/tex-chtml.js" defer></script>
 <link rel="stylesheet" href="site.css?v=3">
 <link rel="stylesheet" href="toolkit.css?v=1">
+<style>
+/* numbers that change while the run plays keep their width, so nothing moves */
+#time-out{min-width:9.5em;text-align:right}
+.k-check .num{min-width:5.6em}
+</style>
 </head>
 <body class="k-wide">
 <a class="skip" href="#main">Skip to main content</a>
@@ -78,9 +83,9 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 
   <div class="k-tool">
     <div class="k-stage">
-      <figure class="k-fig" id="fig-map">
-        <div class="k-fighead"><p class="k-figtitle">Temperature along the bar over time</p><span class="k-figsub" id="map-sub"></span></div>
-        <canvas id="cv-map" role="img" aria-label="Temperature in space and time"></canvas>
+      <figure class="k-fig" id="fig-rod">
+        <div class="k-fighead"><p class="k-figtitle">The bar</p><span class="k-figsub" id="rod-sub"></span></div>
+        <canvas id="cv-rod" role="img" aria-label="The bar, colored by its temperature"></canvas>
         <div class="k-transport" id="transport">
           <button type="button" class="k-btn icon primary" data-act="play" aria-label="Play"></button>
           <button type="button" class="k-btn icon" data-act="step" aria-label="Step forward"></button>
@@ -191,6 +196,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       <p>Each end takes one condition. A <b>fixed</b> end is held at a temperature, \(u = g(t)\). A <b>flux</b> end prescribes the slope, \(u_x = g(t)\), and an insulated end is the case \(g = 0\). A <b>cooling</b> end loses heat to surroundings at temperature \(g(t)\) at a rate proportional to the difference (Newton’s law of cooling): \(u_x(0,t) = h\,\bigl(u(0,t)-g(t)\bigr)\) on the left and \(-u_x(L,t) = h\,\bigl(u(L,t)-g(t)\bigr)\) on the right. All three are one formula,</p>
       \[ \alpha\,u + \beta\,\frac{\partial u}{\partial n} = \gamma(t), \]
       <p>where \(\partial/\partial n\) is the derivative out of the bar: \(-\partial/\partial x\) at \(x = 0\) and \(\partial/\partial x\) at \(x = L\). A fixed end has \(\beta = 0\), a flux end \(\alpha = 0\), and a cooling end \(\alpha = h\), \(\beta = 1\).</p>
+      <p>The figure at the top draws the bar in three dimensions. The temperature is the same at every point of a cross section, so each circular slice of the bar has one color, blue for the coldest value of the run and red for the hottest, and the colors change as the run plays. The end \(x = 0\) faces you as a disk. Point at the bar to read the temperature of a slice; the profile below marks the same place.</p>
     </section>
     <section id="scheme">
       <h2>The scheme</h2>
@@ -271,14 +277,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   var P = { L: 1, kappa: 1 };
   var THETA = { explicit: 0, cn: 0.5, implicit: 1 };
   var NAMES = { explicit: "explicit scheme", cn: "Crank–Nicolson", implicit: "implicit scheme" };
-  var ROWS = 200;          /* rows kept for the space-time map */
+  var ROWS = 200;          /* frames kept for the run */
   var CAP = 3e7;           /* node updates allowed in one run */
   var SUBSTEPS = 16000;    /* exponential-integrator steps for time-dependent data */
 
   var st = {
     scheme: "explicit", N: 120, r: 0.3, T: 0.4,
     ends: [{ type: "fixed", h: 4 }, { type: "cool", h: 4 }],
-    row: 0, prof: "u", spec: "modes", bench: "series"
+    row: 0, prof: "u", spec: "modes", bench: "series", hx: null
   };
 
   /* ===================================================================
@@ -917,10 +923,12 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (ref.steadyPlot) take(ref.steadyPlot);
     if (run.blow < 0) take(run.U);
     if (!(hi > lo)) { var c = isFinite(lo) ? lo : 0; lo = c - 1; hi = c + 1; }
-    var span = hi - lo, map = "heat", clo = lo, chi = hi;
-    if (lo < 0 && hi > 0 && Math.min(-lo, hi) > 0.2 * Math.max(-lo, hi)) { map = "tide"; chi = Math.max(-lo, hi); clo = -chi; }
-    return { lo: lo - 0.08 * span, hi: hi + 0.08 * span, clo: clo, chi: chi, map: map,
-      levels: K.ticks(clo, chi, 7).filter(function (v) { return v > clo + 1e-9 * span && v < chi - 1e-9 * span; }) };
+    /* the colors of the bar run from blue at clo to red at chi; when the values
+       take both signs in earnest the range is made symmetric, so that zero is
+       the neutral middle */
+    var span = hi - lo, clo = lo, chi = hi;
+    if (lo < 0 && hi > 0 && Math.min(-lo, hi) > 0.2 * Math.max(-lo, hi)) { chi = Math.max(-lo, hi); clo = -chi; }
+    return { lo: lo - 0.08 * span, hi: hi + 0.08 * span, clo: clo, chi: chi };
   }
 
   /* ===================================================================
@@ -966,27 +974,26 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     if (!run) { ["#ck-err", "#ck-agree", "#ck-stab", "#ck-order", "#ck-decay"].forEach(function (s) { K.ui.check(s, "off", "—", ""); }); return; }
     var m = st.row, cn = st.scheme === "cn";
     var span = view.hi - view.lo;
-    /* scheme against the benchmark now */
+    /* scheme against the benchmark now. The texts under the numbers stay the
+       same for the whole run, so that playing it changes only the numbers. */
     K.$("#ck-err .what").textContent = "Scheme against " + (useTz() ? "Trefftz" : "the series") + " at this time";
-    if (m === 0) K.ui.check("#ck-err", "off", "—", "At t = 0 both start from the same data.");
-    else if (run.blow >= 0 && m >= run.blow) K.ui.check("#ck-err", "bad", "no value", "The scheme blew up before this time.");
+    var errSub = "Largest difference at the nodes; the values of u span " + K.fmt(view.chi - view.clo, 3, { trim: true }) + " in this run. Expected size " + (cn ? "Δx² + Δt²." : "Δx² + Δt.");
+    if (m === 0) K.ui.check("#ck-err", "off", "—", errSub);
+    else if (run.blow >= 0 && m >= run.blow) K.ui.check("#ck-err", "bad", "no value", errSub);
     else {
-      var e = maxErr(m), rel = e / span;
-      K.ui.check("#ck-err", K.ui.agree(rel, 0.01), K.fmt(e, 2),
-        "Largest difference at the nodes, " + K.pct(rel, rel < 0.001 ? 3 : 2) + " of the range. Expected size " + (cn ? "Δx² + Δt²." : "Δx² + Δt."));
+      var e = maxErr(m);
+      K.ui.check("#ck-err", K.ui.agree(e / span, 0.01), K.fmt(e, 2), errSub);
     }
     /* the two benchmarks against each other */
     if (!agree.hidden) {
       if (tz.err && tz.errPk === problemKey) K.ui.check("#ck-agree", "bad", "—", "Trefftz failed: " + tz.err);
       else if (!useTz()) K.ui.check("#ck-agree", "off", "…", "Solving by space-time Trefftz elements.");
-      else if (m === 0) K.ui.check("#ck-agree", "off", "—", "At t = 0 both start from the same data.");
       else {
-        var sa = seriesRow(m, "p"), za = tzRow(m, "p"), gap = 0;
-        for (var j = 0; j < sa.length; j++) gap = Math.max(gap, Math.abs(sa[j] - za[j]));
-        var relg = gap / span;
-        K.ui.check("#ck-agree", relg <= 1e-5 ? "ok" : relg <= 1e-3 ? "warn" : "bad", K.fmt(gap, 2),
-          relg <= 1e-5 ? "Two independent methods: the eigenfunction series, and space-time elements whose basis functions solve the heat equation."
-            : "They differ by more than 10⁻⁵ of the range. The series converges slowly when the end values or the source change in time, and Trefftz is then usually the more accurate.");
+        var all = agreeOverRun(), relAll = all / span, gap = m === 0 ? 0 : benchGap(m);
+        var sub = relAll <= 1e-5 ? "Two independent methods, the eigenfunction series and space-time elements whose basis functions solve the heat equation, agree to " + K.fmt(all, 2) + " over the run."
+          : "Over the run they differ by up to " + K.fmt(all, 2) + ". The series converges slowly when the end values or the source change in time, and Trefftz is then usually the more accurate.";
+        if (m === 0) K.ui.check("#ck-agree", "off", "—", sub);
+        else { var relg = gap / span; K.ui.check("#ck-agree", relg <= 1e-5 ? "ok" : relg <= 1e-3 ? "warn" : "bad", K.fmt(gap, 2), sub); }
       }
     }
     /* stability */
@@ -1029,13 +1036,28 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         (relr > 0.02 ? "; run longer so that faster modes die out." : "."));
     }
   }
+  /* the largest gap between the series and Trefftz at stored time m, and over
+     a sample of the run's times (once for each pair of solutions) */
+  function benchGap(m) {
+    var sa = seriesRow(m, "p"), za = tzRow(m, "p"), gap = 0;
+    for (var j = 0; j < sa.length; j++) gap = Math.max(gap, Math.abs(sa[j] - za[j]));
+    return gap;
+  }
+  function agreeOverRun() {
+    if (once.agreeKey === tz.sol) return once.agree;
+    var big = 0, k = Math.max(1, Math.round(run.rows / 24));
+    for (var m = k; m <= run.rows; m += k) big = Math.max(big, benchGap(m));
+    big = Math.max(big, benchGap(run.rows));
+    once.agreeKey = tz.sol; once.agree = big;
+    return big;
+  }
   function maxErr(m) {
     var exact = refRow(m, "n"), N1 = run.N + 1, e = 0;
     for (var j = 0; j < N1; j++) e = Math.max(e, Math.abs(run.U[m * N1 + j] - exact[j]));
     return e;
   }
 
-  /* status line under the map */
+  /* status line under the bar */
   var flagEl = K.$("#flag"), lastFlag = "";
   function showFlag(state, text) {
     if (!text) { flagEl.hidden = true; lastFlag = ""; return; }
@@ -1053,11 +1075,11 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
      Figures
      =================================================================== */
   var pal = K.pal();
-  var mapTip = K.tip("#fig-map", "#cv-map");
-  var mapPlot = new K.Plot("#cv-map", {
-    x: { label: "$x$" }, y: { label: "$t$" }, cbar: true,
-    height: function (w) { return K.clamp(w / 2.25, 230, 400); },
-    draw: drawMap, drag: true, onPointer: mapPointer
+  var rodTip = K.tip("#fig-rod", "#cv-rod");
+  var rodPlot = new K.Plot("#cv-rod", {
+    x: { hidden: true }, y: { hidden: true }, pad: { l: 0, t: 0, r: 0, b: 0 },
+    height: function (w) { return w < NARROW ? K.clamp(0.5 * w, 165, 240) : K.clamp(w / 3.1, 175, 300); },
+    draw: drawRod, onPointer: rodPointer
   });
   var profPlot = new K.Plot("#cv-prof", {
     x: { label: "$x$" }, y: { label: "$u$" },
@@ -1070,38 +1092,287 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     draw: drawSpec
   });
 
-  function drawMap(P, ctx) {
-    if (!run) return;
-    var nx = run.N + 1, ny = run.rows + 1, v = view;
-    P.cached("map" + runVersion + v.map, function () {
-      P.field(run.U, nx, ny, { x0: 0, x1: pb.L, y0: 0, y1: run.tEnd, map: v.map, lo: v.clo, hi: v.chi, smooth: run.N >= 48 });
-      if (v.levels.length) P.contours(run.U, nx, ny, v.levels, { x0: 0, x1: pb.L, y0: 0, y1: run.tEnd, color: P.pal.ink, alpha: P.pal.dark ? 0.32 : 0.26, width: 0.8 });
-    });
-    P.axes();
-    P.colorbar({ map: v.map, lo: v.clo, hi: v.chi, label: "$u$" });
-    /* the current time */
-    var t = run.times[st.row], Y = P.Y(t), r = P.r;
-    ctx.save();
-    ctx.lineWidth = 3.5; ctx.strokeStyle = K.alpha(P.pal.plate, 0.85);
-    ctx.beginPath(); ctx.moveTo(r.x0, Y); ctx.lineTo(r.x1, Y); ctx.stroke();
-    ctx.lineWidth = 1.3; ctx.strokeStyle = P.pal.ink;
-    ctx.beginPath(); ctx.moveTo(r.x0, Y); ctx.lineTo(r.x1, Y); ctx.stroke();
-    ctx.fillStyle = P.pal.ink;
-    ctx.beginPath(); ctx.moveTo(r.x0 - 1, Y); ctx.lineTo(r.x0 - 7, Y - 4.5); ctx.lineTo(r.x0 - 7, Y + 4.5); ctx.closePath(); ctx.fill();
-    ctx.restore();
-    P.cv.setAttribute("aria-label", "Temperature u(x, t) from the " + NAMES[st.scheme] + " for x from 0 to " + K.fmt(pb.L, 3, { trim: true }) +
-      " and t from 0 to " + K.fmt(run.tEnd, 3, { trim: true }) + "; values from " + K.fmt(v.clo, 2) + " to " + K.fmt(v.chi, 2) + ".");
+  /* ===================================================================
+     The bar in 3D. The temperature is the same across each cross section,
+     so every circular slice of the rod has one color, from blue for the
+     coldest value of the run to red for the hottest, and time changes the
+     colors. The picture is ray-cast once for each size of the canvas: every
+     pixel keeps which slice it shows and how brightly that point is lit, so
+     a frame only looks the colors up.
+     =================================================================== */
+  K.cmap.define("thermo", [[0, "#3b4cc0"], [0.25, "#8db0fe"], [0.5, "#dcdad6"], [0.75, "#f49a7b"], [1, "#b40426"]]);
+  var ROD = { a: 1, R: 0.11, az: -0.35, el: 0.25, dist: 5.4, S: 1024 };
+  ROD.yg = -1.4 * ROD.R;                     /* the floor under the bar, which takes its shadow */
+  ROD.zr = 2.1 * ROD.R;                      /* the ruler, on the floor in front of the bar */
+  function unit(v) { var l = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); return [v[0] / l, v[1] / l, v[2] / l]; }
+  var LKEY = unit([-0.45, 0.8, 0.55]), LFILL = unit([0.75, -0.2, 0.65]);
+  var rodGeo = null, NARROW = 560;           /* below this width the color scale goes under the bar */
+
+  /* the camera looks at the middle of the bar from the front, a little from
+     above and from the left, so that the end x = 0 shows as a disk. It is
+     turned about its line of sight until the bar lies level on the screen. */
+  function rodCamera() {
+    var ca = Math.cos(ROD.az), sa = Math.sin(ROD.az), ce = Math.cos(ROD.el), se = Math.sin(ROD.el);
+    var C = [ROD.dist * sa * ce, ROD.dist * se, ROD.dist * ca * ce], f = unit([-C[0], -C[1], -C[2]]);
+    var r = unit([-f[2], 0, f[0]]), u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+    var g = { cam: { C: C, f: f, r: r, u: u }, F: 1, cx: 0, cy: 0 }, p0 = rodProject(g, -ROD.a, 0, 0), p1 = rodProject(g, ROD.a, 0, 0);
+    var al = Math.atan2(p0[1] - p1[1], p1[0] - p0[0]), co = Math.cos(al), si = Math.sin(al);
+    return { C: C, f: f, r: [co * r[0] + si * u[0], co * r[1] + si * u[1], co * r[2] + si * u[2]],
+      u: [co * u[0] - si * r[0], co * u[1] - si * r[1], co * u[2] - si * r[2]] };
   }
-  function mapPointer(ev, P) {
-    if (!run) return;
-    if (ev.type === "leave") { mapTip.hide(); return; }
-    var m = Math.round(K.clamp(ev.y / run.tEnd, 0, 1) * run.rows), press = ev.type === "down" || (ev.type === "move" && (ev.buttons & 1));
-    if (press && (ev.inside || ev.type === "move") && m !== st.row) { if (loop.running) loop.pause(); setRow(m); }
-    if (!ev.inside) { mapTip.hide(); return; }
-    {
-      var j = Math.round(K.clamp(ev.x / pb.L, 0, 1) * run.N), v = run.U[m * (run.N + 1) + j];
-      mapTip.show(ev.px, ev.py, "x = " + K.fmt(run.x[j], 3, { trim: true }) + " · t = " + K.fmt(run.times[m], 3, { trim: true }) + " · u = " + K.fmt(v, 3));
+  /* a point of the scene on the canvas, in CSS pixels */
+  function rodProject(g, X, Y, Z) {
+    var c = g.cam, qx = X - c.C[0], qy = Y - c.C[1], qz = Z - c.C[2];
+    var z = qx * c.f[0] + qy * c.f[1] + qz * c.f[2];
+    return [g.cx + g.F * (qx * c.r[0] + qy * c.r[1] + qz * c.r[2]) / z, g.cy - g.F * (qx * c.u[0] + qy * c.u[1] + qz * c.u[2]) / z];
+  }
+  /* scale and place the picture so that the bar and the ruler fill the box */
+  function rodFrame(cam, box) {
+    var g = { cam: cam, F: 1, cx: 0, cy: 0 }, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, a = ROD.a, R = ROD.R;
+    function take(X, Y, Z) { var p = rodProject(g, X, Y, Z); x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+    for (var k = 0; k < 48; k++) { var th = 2 * PI * k / 48; take(-a, R * Math.cos(th), R * Math.sin(th)); take(a, R * Math.cos(th), R * Math.sin(th)); }
+    take(-a, ROD.yg, ROD.zr + 0.45 * R); take(a, ROD.yg, ROD.zr + 0.45 * R);
+    var F = Math.min((box.x1 - box.x0) / (x1 - x0), (box.y1 - box.y0) / (y1 - y0));
+    g.F = F;
+    g.cx = 0.5 * (box.x0 + box.x1) - F * 0.5 * (x0 + x1);
+    g.cy = 0.5 * (box.y0 + box.y1) - F * 0.5 * (y0 + y1);
+    return g;
+  }
+  function rodGeometry(P, rr) {
+    var dpr = P.dpr, key = [P.cv.width, P.cv.height, rr.x0, rr.y0, rr.x1, rr.y1, dpr].join(",");
+    if (rodGeo && rodGeo.key === key) return rodGeo;
+    var cam = rodCamera(), g = rodFrame(cam, { x0: rr.x0 + 2, y0: rr.y0, x1: rr.x1 - 2, y1: rr.y1 - 34 });
+    var a = ROD.a, R = ROD.R, R2 = R * R, yg = ROD.yg, sig = 0.55 * R, bev = 0.14 * R;
+    var C = cam.C, f = cam.f, ri = cam.r, up = cam.u, F = g.F;
+    /* the pixels that can show the bar or its shadow */
+    var bx = [Infinity, -Infinity], by = [Infinity, -Infinity];
+    function grow(X, Y, Z) { var p = rodProject(g, X, Y, Z); bx[0] = Math.min(bx[0], p[0]); bx[1] = Math.max(bx[1], p[0]); by[0] = Math.min(by[0], p[1]); by[1] = Math.max(by[1], p[1]); }
+    for (var k = 0; k < 48; k++) { var th = 2 * PI * k / 48; grow(-a, R * Math.cos(th), R * Math.sin(th)); grow(a, R * Math.cos(th), R * Math.sin(th)); }
+    [-1, 1].forEach(function (sx) { [-1, 1].forEach(function (sz) { grow(sx * (a + 3 * sig), yg, sz * (R + 3 * sig)); }); });
+    var W = P.cv.width, H = P.cv.height;
+    var bx0 = K.clamp(Math.floor(bx[0] * dpr) - 2, 0, W), bx1 = K.clamp(Math.ceil(bx[1] * dpr) + 2, 0, W);
+    var by0 = K.clamp(Math.floor(by[0] * dpr) - 2, 0, H), by1 = K.clamp(Math.ceil(by[1] * dpr) + 2, 0, H);
+    var bw = Math.max(1, bx1 - bx0), bh = Math.max(1, by1 - by0), n = bw * bh;
+    var type = new Uint8Array(n), cov = new Uint8Array(n), sid = new Uint16Array(n), shade = new Uint8Array(n), spec = new Uint8Array(n), shad = new Uint8Array(n);
+    var hit = { k: 0, sp: 0, s: 0, sh: 0 };
+    /* one ray through the point (x, y) of the canvas: 0 for the floor, 1 for the
+       side of the bar, 2 and 3 for its ends; fills hit */
+    function cast(x, y) {
+      var sx = x - g.cx, sy = g.cy - y;
+      var dx = f[0] * F + ri[0] * sx + up[0] * sy, dy = f[1] * F + ri[1] * sx + up[1] * sy, dz = f[2] * F + ri[2] * sx + up[2] * sy;
+      var best = Infinity, kind = 0, t;
+      var A = dy * dy + dz * dz, B = C[1] * dy + C[2] * dz, D = B * B - A * (C[1] * C[1] + C[2] * C[2] - R2);
+      if (D >= 0 && A > 0) {
+        t = (-B - Math.sqrt(D)) / A;
+        var xh = C[0] + t * dx;
+        if (t > 0 && xh >= -a && xh <= a) { best = t; kind = 1; }
+      }
+      for (var e = 0; e < 2; e++) {
+        var xe = e ? a : -a;
+        if ((e ? C[0] > a && dx < 0 : C[0] < -a && dx > 0)) {
+          t = (xe - C[0]) / dx;
+          var ye = C[1] + t * dy, ze = C[2] + t * dz;
+          if (t > 0 && t < best && ye * ye + ze * ze <= R2) { best = t; kind = 2 + e; }
+        }
+      }
+      if (kind === 0) {
+        hit.sh = 0;
+        if (dy < 0) {
+          t = (yg - C[1]) / dy;
+          var ex = Math.max(0, Math.abs(C[0] + t * dx) - (a - 0.8 * R)), ez = Math.max(0, Math.abs(C[2] + t * dz) - 0.3 * R);
+          var d2 = (ex * ex + ez * ez) / (sig * sig);
+          hit.sh = d2 < 12 ? Math.exp(-d2) : 0;
+        }
+        return 0;
+      }
+      var X = C[0] + best * dx, Y = C[1] + best * dy, Z = C[2] + best * dz, nx, ny, nz, w;
+      /* the rim is rounded a little, so that the edge of each end catches the light */
+      if (kind === 1) {
+        nx = 0; ny = Y / R; nz = Z / R;
+        w = Math.abs(X) - (a - bev);
+        if (w > 0) { w = 0.5 * w / bev; nx = (X > 0 ? 1 : -1) * w; ny *= 1 - w; nz *= 1 - w; }
+        hit.s = (X + a) / (2 * a);
+      } else {
+        var rho = Math.sqrt(Y * Y + Z * Z);
+        nx = kind === 2 ? -1 : 1; ny = 0; nz = 0;
+        w = rho - (R - bev);
+        if (w > 0 && rho > 0) { w = 0.5 * w / bev; nx *= 1 - w; ny = w * Y / rho; nz = w * Z / rho; }
+        hit.s = kind === 2 ? 0 : 1;
+      }
+      var nl = Math.sqrt(nx * nx + ny * ny + nz * nz); nx /= nl; ny /= nl; nz /= nl;
+      var vx = C[0] - X, vy = C[1] - Y, vz = C[2] - Z, vl = Math.sqrt(vx * vx + vy * vy + vz * vz); vx /= vl; vy /= vl; vz /= vl;
+      var key = nx * LKEY[0] + ny * LKEY[1] + nz * LKEY[2], fill = Math.max(0, nx * LFILL[0] + ny * LFILL[1] + nz * LFILL[2]);
+      hit.k = 0.42 + 0.64 * Math.max(0, (key + 0.3) / 1.3) + 0.14 * fill;
+      var hx = LKEY[0] + vx, hy = LKEY[1] + vy, hz = LKEY[2] + vz, hl = Math.sqrt(hx * hx + hy * hy + hz * hz);
+      var nh = Math.max(0, (nx * hx + ny * hy + nz * hz) / hl), nv = Math.max(0, nx * vx + ny * vy + nz * vz);
+      hit.sp = 0.3 * Math.pow(nh, 56) + 0.08 * Math.pow(1 - nv, 3);
+      return kind;
     }
+    function store(p, kind, c, k, sp, s, sh) {
+      type[p] = kind; cov[p] = Math.round(255 * c); shade[p] = Math.min(255, Math.round(180 * k));
+      spec[p] = Math.min(255, Math.round(255 * sp)); sid[p] = Math.round(s * (ROD.S - 1)); shad[p] = Math.round(255 * sh);
+    }
+    var i, j, p;
+    for (j = 0; j < bh; j++) for (i = 0; i < bw; i++) {
+      p = j * bw + i;
+      var kd = cast((bx0 + i + 0.5) / dpr, (by0 + j + 0.5) / dpr);
+      if (kd) store(p, kd, 1, hit.k, hit.sp, hit.s, 0); else store(p, 0, 0, 0, 0, 0, hit.sh);
+    }
+    /* where the bar meets the floor or its end meets its side, sixteen rays a pixel */
+    var edge = [];
+    for (j = 0; j < bh; j++) for (i = 0; i < bw; i++) {
+      p = j * bw + i;
+      var tp = type[p];
+      if ((i > 0 && type[p - 1] !== tp) || (i < bw - 1 && type[p + 1] !== tp) || (j > 0 && type[p - bw] !== tp) || (j < bh - 1 && type[p + bw] !== tp)) edge.push(p);
+    }
+    edge.forEach(function (p) {
+      var i = p % bw, j = (p - i) / bw, nh = 0, k = 0, sp = 0, s = 0, sh = 0;
+      for (var q = 0; q < 16; q++) {
+        var kd = cast((bx0 + i + ((q & 3) + 0.5) / 4) / dpr, (by0 + j + ((q >> 2) + 0.5) / 4) / dpr);
+        if (kd) { nh++; k += hit.k; sp += hit.sp; s += hit.s; } else sh += hit.sh;
+      }
+      if (nh) store(p, type[p], nh / 16, k / nh, sp / nh, s / nh, nh < 16 ? sh / (16 - nh) : 0);
+      else store(p, 0, 0, 0, 0, 0, sh / 16);
+    });
+    var off = (rodGeo && rodGeo.off) || document.createElement("canvas");
+    off.width = bw; off.height = bh;
+    var img = off.getContext("2d").createImageData(bw, bh);
+    g.key = key; g.dpr = dpr; g.bx0 = bx0; g.by0 = by0; g.bw = bw; g.bh = bh;
+    g.cov = cov; g.sid = sid; g.shade = shade; g.spec = spec; g.shad = shad;
+    g.off = off; g.img = img; g.px = new Uint32Array(img.data.buffer); g.cols = new Uint8Array(3 * ROD.S);
+    g.radPx = F * R / ROD.dist;
+    return (rodGeo = g);
+  }
+
+  /* the scheme's temperature at x, between the nodes by straight lines */
+  function schemeAt(m, x) {
+    var N = run.N, N1 = N + 1, z = K.clamp(x / pb.L, 0, 1) * N, j = Math.min(N - 1, Math.floor(z)), f = z - j;
+    return run.U[m * N1 + j] + f * (run.U[m * N1 + j + 1] - run.U[m * N1 + j]);
+  }
+  function endName(i) {
+    var type = st.ends[i].type;
+    return type === "fixed" ? "fixed temperature" : type === "cool" ? "cooling" : fnG[i].zero ? "insulated" : "heat flux";
+  }
+  function drawRod(P, ctx) {
+    if (!run) return;
+    /* the box for the bar: the color scale sits to its right, or under it on a narrow screen */
+    var narrow = P.W < NARROW;
+    P.r = narrow ? { x0: 6, y0: 8, x1: P.W - 6, y1: P.H - 46 } : { x0: 4, y0: 20, x1: P.W - 70, y1: P.H - 4 };
+    var g = rodGeometry(P, P.r), pal = P.pal, m = st.row, N = run.N, N1 = N + 1, S = ROD.S, i;
+    var cm = K.cmap("thermo"), lut = cm.lut, lo = view.clo, hi = view.chi, span = hi - lo || 1, cols = g.cols;
+    var vmin = Infinity, vmax = -Infinity;
+    for (i = 0; i < S; i++) {
+      var z = i * N / (S - 1), j = Math.min(N - 1, Math.floor(z)), fr = z - j;
+      var v = run.U[m * N1 + j] + fr * (run.U[m * N1 + j + 1] - run.U[m * N1 + j]), q = 3 * i;
+      if (isFinite(v)) {
+        var tt = (v - lo) / span, li = 3 * Math.round((tt < 0 ? 0 : tt > 1 ? 1 : tt) * 255);
+        cols[q] = lut[li]; cols[q + 1] = lut[li + 1]; cols[q + 2] = lut[li + 2];
+        if (v < vmin) vmin = v; if (v > vmax) vmax = v;
+      } else { cols[q] = 138; cols[q + 1] = 136; cols[q + 2] = 132; }
+    }
+    /* each pixel: the color of its slice, lit, and over the shadow at the edges */
+    var px = g.px, cov = g.cov, sid = g.sid, shade = g.shade, spec = g.spec, shad = g.shad, n = g.bw * g.bh;
+    var shA = pal.dark ? 0.5 : 0.2;
+    for (var p = 0; p < n; p++) {
+      var c = cov[p];
+      if (c === 0) { px[p] = shad[p] ? Math.round(shad[p] * shA) << 24 : 0; continue; }
+      var k3 = 3 * sid[p], kk = shade[p] / 180, sp = spec[p];
+      var r = cols[k3] * kk + sp, gg = cols[k3 + 1] * kk + sp, b = cols[k3 + 2] * kk + sp;
+      r = r > 255 ? 255 : r | 0; gg = gg > 255 ? 255 : gg | 0; b = b > 255 ? 255 : b | 0;
+      if (c === 255) { px[p] = 0xff000000 | (b << 16) | (gg << 8) | r; continue; }
+      var ca = c / 255, A = ca + (shad[p] * shA / 255) * (1 - ca), w = ca / A;
+      px[p] = (Math.round(255 * A) << 24) | ((b * w | 0) << 16) | ((gg * w | 0) << 8) | (r * w | 0);
+    }
+    g.off.getContext("2d").putImageData(g.img, 0, 0);
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(g.off, g.bx0, g.by0); ctx.restore();
+
+    /* the ruler on the floor, and what each end does */
+    var a = ROD.a, R = ROD.R, yg = ROD.yg, zr = ROD.zr, L = pb.L, tl = 0.45 * R;
+    var p0 = rodProject(g, -a, yg, zr), p1 = rodProject(g, a, yg, zr);
+    ctx.save();
+    ctx.strokeStyle = pal.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]);
+    var lt = K.ticks(0, L, Math.max(3, Math.round((p1[0] - p0[0]) / 85))), step = lt.length > 1 ? lt[1] - lt[0] : L, lastRight = -Infinity, labels = [];
+    lt.forEach(function (xv) {
+      var X = -a + 2 * a * xv / L, q0 = rodProject(g, X, yg, zr), q1 = rodProject(g, X, yg, zr + tl);
+      ctx.moveTo(q0[0], q0[1]); ctx.lineTo(q1[0], q1[1]);
+      labels.push([K.tickText(xv, step, false), q1[0], q1[1]]);
+    });
+    ctx.stroke();
+    ctx.font = "500 11px " + pal.font; ctx.fillStyle = pal.faint; ctx.textAlign = "center"; ctx.textBaseline = "top";
+    labels.forEach(function (lb) {
+      var w = ctx.measureText(lb[0]).width;
+      if (lb[1] - w / 2 < lastRight + 6) return;
+      ctx.fillText(lb[0], lb[1], lb[2] + 4); lastRight = lb[1] + w / 2;
+    });
+    var e0 = rodProject(g, -a, yg, zr + tl), e1 = rodProject(g, a, yg, zr + tl), ey = Math.max(e0[1], e1[1]) + 19;
+    ctx.textAlign = "left"; ctx.fillText(endName(0), Math.max(2, e0[0] - 2), ey);
+    ctx.textAlign = "right"; ctx.fillText(endName(1), Math.min(P.r.x1, e1[0] + 2), ey);
+    ctx.restore();
+    if (P.W - p1[0] > 20) K.text(ctx, "$x$", p1[0] + 8, p1[1], { size: 12, color: pal.muted, baseline: "middle" });
+
+    /* the slice under the pointer: the near half of its rim */
+    if (st.hx != null) {
+      var Xh = -a + 2 * a * st.hx / L, cam = g.cam, pts = [];
+      for (i = 0; i <= 96; i++) {
+        var th = 2 * PI * i / 96, cy = Math.cos(th), sz = Math.sin(th);
+        var facing = (cam.C[1] - R * cy) * cy + (cam.C[2] - R * sz) * sz > 0;
+        pts.push(facing ? rodProject(g, Xh, R * cy, R * sz) : null);
+      }
+      ctx.save();
+      [[3.2, K.alpha(pal.plate, 0.9)], [1.3, pal.ink]].forEach(function (pen) {
+        ctx.lineWidth = pen[0]; ctx.strokeStyle = pen[1]; ctx.beginPath();
+        var down = false;
+        pts.forEach(function (q) { if (!q) { down = false; return; } if (down) ctx.lineTo(q[0], q[1]); else { ctx.moveTo(q[0], q[1]); down = true; } });
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+    if (narrow) colorbarUnder(P, cm, lo, hi, 22, P.W - 14, P.H - 34);
+    else P.colorbar({ map: cm, lo: lo, hi: hi, label: "$u$" });
+    P.cv.setAttribute("aria-label", "The bar at t = " + K.fmt(run.times[m], 3, { trim: true }) + ", colored by the temperature from the " + NAMES[st.scheme] +
+      (isFinite(vmin) ? ": from " + K.fmt(vmin, 3) + " at its coldest to " + K.fmt(vmax, 3) + " at its hottest." : ": the scheme has no value here."));
+  }
+  /* a slim color scale across the bottom of the figure */
+  function colorbarUnder(P, cm, lo, hi, x0, x1, y) {
+    var c = P.ctx, pal = P.pal, gr = c.createLinearGradient(x0, 0, x1, 0), i;
+    for (i = 0; i <= 16; i++) gr.addColorStop(i / 16, cm.css(i / 16));
+    c.save();
+    c.fillStyle = gr; K.roundRect(c, x0, y, x1 - x0, 8, 3); c.fill();
+    var tk = K.ticks(lo, hi, Math.max(2, Math.round((x1 - x0) / 64))), step = tk.length > 1 ? Math.abs(tk[1] - tk[0]) : Math.abs(hi - lo);
+    c.font = "500 11px " + pal.font; c.fillStyle = pal.faint; c.textAlign = "center"; c.textBaseline = "top";
+    tk.forEach(function (v) {
+      var X = x0 + (v - lo) / (hi - lo) * (x1 - x0), str = K.tickText(v, step, false), w = c.measureText(str).width;
+      if (X < x0 - 1 || X > x1 + 1) return;
+      c.fillText(str, K.clamp(X, w / 2 + 1, P.W - w / 2 - 1), y + 12);
+    });
+    c.restore();
+    K.text(c, "$u$", x0 - 6, y + 4, { size: 12, color: pal.muted, align: "right", baseline: "middle" });
+  }
+  /* the slice under the pointer, as a fraction of the length, or null */
+  function rodAt(px, py) {
+    var g = rodGeo;
+    if (!g) return null;
+    var i = Math.floor(px * g.dpr) - g.bx0, j = Math.floor(py * g.dpr) - g.by0;
+    if (i >= 0 && j >= 0 && i < g.bw && j < g.bh && g.cov[j * g.bw + i] > 127) return g.sid[j * g.bw + i] / (ROD.S - 1);
+    /* near the bar: the point of its axis closest on the screen */
+    var lo = -ROD.a, hi = ROD.a;
+    function d2(X) { var q = rodProject(g, X, 0, 0); return (q[0] - px) * (q[0] - px) + (q[1] - py) * (q[1] - py); }
+    for (var it = 0; it < 48; it++) { var m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (d2(m1) < d2(m2)) hi = m2; else lo = m1; }
+    var X = 0.5 * (lo + hi);
+    return Math.sqrt(d2(X)) < 2.5 * g.radPx + 6 ? (X + ROD.a) / (2 * ROD.a) : null;
+  }
+  var hoverDraw = K.raf(function () { rodPlot.render(); profPlot.render(); });
+  function setHover(x) { if (x === st.hx) return; st.hx = x; hoverDraw(); }
+  function rodPointer(ev, P) {
+    if (!run) return;
+    var s = ev.type === "leave" ? null : rodAt(ev.px, ev.py);
+    if (s == null) { rodTip.hide(); setHover(null); return; }
+    var x = s * pb.L, v = schemeAt(st.row, x), X = -ROD.a + 2 * ROD.a * s, top = rodProject(rodGeo, X, ROD.R, 0);
+    for (var k = 1; k < 24; k++) { var q = rodProject(rodGeo, X, ROD.R * Math.cos(k * PI / 24), ROD.R * Math.sin(k * PI / 24)); if (q[1] < top[1]) top = q; }
+    setHover(x);
+    /* the read-out sits above the bar, clear of the slice it describes */
+    rodTip.show(top[0], top[1] - 2, "x = " + K.fmt(x, 3, { trim: true }) + " · u = " + K.fmt(v, 3));
   }
 
   function drawProfile(P, ctx) {
@@ -1125,7 +1396,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         P.line(run.x, row, { color: s[1], width: 1.9 });
         if (run.N <= 60) P.points(run.x, row, { color: s[1], r: run.N <= 24 ? 2.8 : 2.1 });
       }
-      K.$("#prof-title").textContent = "Profile at t = " + K.fmt(run.times[m], 3, { trim: true });
+      if (st.hx != null) P.vline(st.hx, { color: pal.faint, width: 1, dash: [3, 3] });
+      cornerText(P, "t = " + tText(run.times[m]).trim());
       P.cv.setAttribute("aria-label", "Temperature profile at t = " + K.fmt(run.times[m], 3) + ": the scheme against the " + refName() + ".");
     } else {
       var exact = refRow(m, "n"), err = new Float64Array(N1), big = 0;
@@ -1140,11 +1412,18 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
         if (run.N <= 80) P.points(run.x, err, { color: s[1], r: 2.1 });
       }
       P.y.fmt = null;
-      K.$("#prof-title").textContent = m === 0 ? "Error at t = 0" : "Error at t = " + K.fmt(run.times[m], 3, { trim: true }) + ", largest " + K.fmt(big, 2);
+      if (st.hx != null) P.vline(st.hx, { color: pal.faint, width: 1, dash: [3, 3] });
+      cornerText(P, "t = " + tText(run.times[m]).trim() + (m > 0 && !blown ? " · largest " + K.fmt(big, 2) : ""));
       P.cv.setAttribute("aria-label", "Scheme minus " + refName() + " at the nodes; largest size " + K.fmt(big, 2) + ".");
     }
   }
 
+  /* a read-out drawn in the plot's top right corner, where it cannot move the page */
+  function cornerText(P, str) {
+    var c = P.ctx;
+    c.save(); c.font = "500 11.5px " + P.pal.font; c.fillStyle = P.pal.faint; c.textAlign = "right"; c.textBaseline = "middle";
+    c.fillText(str, P.r.x1, P.r.y0 - 13); c.restore();
+  }
   function drawSpec(P, ctx) {
     if (!run) return;
     var pal = P.pal, s = pal.series;
@@ -1206,6 +1485,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 
   function legends() {
     var p = K.pal(), s = p.series;
+    K.$("#prof-title").textContent = st.prof === "u" ? "Profile" : "Error at the nodes";
     if (st.prof === "u") K.ui.legend("#leg-prof", [
       { label: NAMES[st.scheme], color: s[1] }, { label: ref ? refName() : "series", color: p.ink, kind: "band" },
       { label: "start", color: p.faint, kind: "dot" }].concat(ref && ref.steadyPlot ? [{ label: "steady state", color: s[3], kind: "dash" }] : []));
@@ -1220,19 +1500,18 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   function renderAll() {
     runVersion++;
     legends();
-    if (!run) { [mapPlot, profPlot, specPlot].forEach(function (p) { p.begin(); }); showChecks(); return; }
-    mapPlot.setX(0, pb.L).setY(0, run.tEnd);
-    K.$("#map-sub").textContent = NAMES[st.scheme] + ", N = " + run.N;
+    if (!run) { [rodPlot, profPlot, specPlot].forEach(function (p) { p.begin(); }); showChecks(); return; }
+    K.$("#rod-sub").textContent = NAMES[st.scheme] + ", N = " + run.N;
     renderTime();
   }
   function renderTime() {
     if (!run) return;
-    mapPlot.render(); profPlot.render(); specPlot.render();
+    rodPlot.render(); profPlot.render(); specPlot.render();
     var m = st.row;
     timeInput.value = m;
     timeInput.style.setProperty("--p", (100 * m / (run.rows || 1)) + "%");
-    K.$("#time-out").textContent = "t = " + K.fmt(run.times[m], 3, { trim: true }) + " of " + K.fmt(run.tEnd, 3, { trim: true });
-    K.$("#s-t").textContent = K.fmt(run.times[m], 3, { trim: true });
+    K.$("#time-out").textContent = "t = " + tText(run.times[m]) + " of " + tText(run.tEnd).trim();
+    K.$("#s-t").textContent = tText(run.times[m]).trim();
     K.$("#s-dx").textContent = K.fmt(run.dx, 3, { trim: true });
     K.$("#s-dt").textContent = K.fmt(run.dt, 3);
     K.$("#s-steps").textContent = run.steps.toLocaleString("en-US");
@@ -1242,6 +1521,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     showChecks();
   }
   function setRow(m) { st.row = K.clamp(Math.round(m), 0, run ? run.rows : 0); renderTime(); }
+  /* a time to three figures of the run's length, padded with figure spaces to
+     the width of the final time, so that it keeps its width while it plays */
+  function tText(t) {
+    var T = run ? run.tEnd : 1, d = K.clamp(2 - Math.floor(Math.log10(Math.max(T, 1e-12))), 0, 8);
+    var s = Math.max(0, t).toFixed(d), w = T.toFixed(d).length;
+    while (s.length < w) s = String.fromCharCode(0x2007) + s;
+    return s;
+  }
 
   /* ===================================================================
      Controls

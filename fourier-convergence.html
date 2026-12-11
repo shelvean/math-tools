@@ -60,6 +60,11 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 <script src="vendor/mathjax@3.2.2/es5/tex-chtml.js" defer></script>
 <link rel="stylesheet" href="site.css?v=3">
 <link rel="stylesheet" href="toolkit.css?v=1">
+<style>
+/* numbers that change while N plays keep their width, so nothing moves */
+#n-out{min-width:4.6em;text-align:right}
+.k-check .num{min-width:5.6em}
+</style>
 </head>
 <body class="k-wide">
 <a class="skip" href="#main">Skip to main content</a>
@@ -1263,8 +1268,8 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       var pv = sd.parseval, rel = Math.abs(pv.gap) / E, held = sd.held[N] / E, tolP = 1e-6 * E + 0.1 * pv.beyond;
       var state = !sd.bessel ? "bad" : Math.abs(pv.gap) <= tolP ? "ok" : Math.abs(pv.gap) <= 10 * tolP ? "warn" : "bad";
       K.ui.check("#ck-parseval", state, 1 - held >= 1e-4 ? K.pct(held, 2) : 1 - held > 1e-13 ? "1 − " + K.fmt(1 - held, 2) : "100%",
-        (pr.ext === "full" ? "(1/L)∫f² dx = " : "(2/L)∫f² dx = ") + K.fmt(E, 6, { trim: true }) + " by its own quadrature. The first " + N + (N === 1 ? " term holds " : " terms hold ") + K.pct(held, 4) +
-        " of it, and " + (sd.bessel ? "no partial sum passes it (Bessel)." : "a partial sum passed it, which Bessel’s inequality forbids.") +
+        (pr.ext === "full" ? "(1/L)∫f² dx = " : "(2/L)∫f² dx = ") + K.fmt(E, 6, { trim: true }) + " by its own quadrature, and the number is the part of it the first N terms hold. " +
+        (sd.bessel ? "No partial sum passes it (Bessel)." : "A partial sum passed it, which Bessel’s inequality forbids.") +
         (pv.beyond > 1e-6 * E ? " With " + MC + " terms and the tail their decay predicts (" + K.fmt(pv.beyond / E, 2) + " of it), the sides differ by " + K.fmt(rel, 2) + "."
           : " With " + MC + " terms the sides differ by " + K.fmt(rel, 2) + "."));
     }
@@ -1275,21 +1280,21 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     else if (m === "fejer") {
       var inside = cur.lo >= sd.lo - 1e-9 * pr.S && cur.hi <= sd.hi + 1e-9 * pr.S;
       K.ui.check("#ck-gibbs", inside ? "ok" : "bad", cur.over.frac > 0 ? K.pct(cur.over.frac, 2) : "none",
-        "Fejér means never overshoot: they stay within [min f, max f] = [" + K.fmt(sd.lo, 3) + ", " + K.fmt(sd.hi, 3) + "]. Here σ" + sub(N) +
-        " spans [" + K.fmt(cur.lo, 3) + ", " + K.fmt(cur.hi, 3) + "].");
+        "Fejér means never overshoot: they stay within [min f, max f] = [" + K.fmt(sd.lo, 3) + ", " + K.fmt(sd.hi, 3) + "], so this should read none.");
     } else {
+      /* the text holds for every N, so that playing N changes only the number and the dot */
       var lim = m === "lanczos" ? LANCZOS : GIBBS, dmin = nearest(p), J = Math.abs(p.jumps[0]);
-      var need = Math.max(8, Math.ceil(pr.L / (0.45 * dmin) - 0.5));
-      if (N < need) {
-        K.ui.check("#ck-gibbs", "off", K.pct(cur.over.frac, 2), "N is too small for the limit to show: the first peak, about L/(N + ½) from the jump, must be narrow and closer to it than the next break, " +
-          K.fmt(dmin, 2, { trim: true }) + " away. Take N ≥ " + need + ".");
-      } else {
+      var need = Math.max(8, Math.ceil(pr.L / (0.45 * dmin) - 0.5)), ripNeed = ripple(need) / J;
+      var gtext = (m === "lanczos" ? "The σ factors leave " + K.pct(LANCZOS, 3) + " of the jump as N → ∞, against " + K.pct(GIBBS, 3) + " for partial sums."
+          : "Theory: Si(π)/π − ½ = " + K.pct(GIBBS, 3) + " of the jump as N → ∞; more terms narrow the overshoot but do not lower it.") +
+        " Here the jump is " + K.fmt(J, 3, { trim: true }) + " at x\u00a0= " + where(p) + ". The limit shows once N ≥ " + need +
+        ", when the first peak, about L/(N + ½) from the jump, is narrow and closer to it than the next break, " + K.fmt(dmin, 2, { trim: true }) + " away" +
+        (ripNeed > 1e-4 ? "; the ripple of the other jumps may then shift it by up to " + K.pct(m === "lanczos" ? 0.5 * ripNeed : 2 * ripNeed, 2) + "." : ".");
+      if (N < need) K.ui.check("#ck-gibbs", "off", K.pct(cur.over.frac, 2), gtext);
+      else {
         var rip = ripple(N) / J, tol = (m === "lanczos" ? 0.5 * rip + 0.01 / ((N + 0.5) * (N + 0.5)) : 2 * rip + 0.02 / ((N + 0.5) * (N + 0.5))) + 5e-4;
         var dev = Math.abs(cur.over.frac - lim);
-        K.ui.check("#ck-gibbs", dev <= tol ? "ok" : dev <= 4 * tol ? "warn" : "bad", K.pct(cur.over.frac, 2),
-          (m === "lanczos" ? "The σ factors leave " + K.pct(LANCZOS, 3) + " of the jump as N → ∞, against " + K.pct(GIBBS, 3) + " for partial sums."
-            : "Theory: Si(π)/π − ½ = " + K.pct(GIBBS, 3) + " of the jump as N → ∞; more terms narrow the overshoot but do not lower it.") +
-          " Here the jump is " + K.fmt(J, 3, { trim: true }) + " at x\u00a0= " + where(p) + (rip > 1e-4 ? "; the ripple of the other jumps may shift the overshoot by " + K.pct(m === "lanczos" ? 0.5 * rip : 2 * rip, 2) + " at this N." : "."));
+        K.ui.check("#ck-gibbs", dev <= tol ? "ok" : dev <= 4 * tol ? "warn" : "bad", K.pct(cur.over.frac, 2), gtext);
       }
     }
 
@@ -1338,10 +1343,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       var room = 2 * ripple(N) + 1.25 * slope, bound = room + 1e-12 * pr.S, tiny = 1e-12 * Math.max(pr.S, Math.abs(p.left), Math.abs(p.right));
       /* the formula's own value at the point it names, so 0.4 and not the last double below it */
       var own = p.found === "joint" || p.mirror ? "" : " (the formula gives f(" + fx(p.x) + ") = " + K.fmt(pr.f(snap(p.x)), 4, { trim: true }) + ")";
+      /* the allowance in a form that holds for every N: A/N, or (A + B ln N)/N for Fejér means */
+      var R1 = ripple(1) * 1.5, Bc = m === "fejer" ? 1.25 * df * L / (PI * PI) : 0;
+      var Ac = 2 * R1 + (m === "fejer" ? 2.3 * Bc : m === "lanczos" ? 1.25 * df * L / 4 : 1.25 * df * L / (PI * PI));
+      var allow = Ac + Bc < 1e-12 * pr.S ? "; with no change of slope across the jump and no other jump, only rounding is allowed."
+        : "; the slopes and the other jumps allow about " + (Bc > 0 ? "(" + K.fmt(Ac, 2) + " + " + K.fmt(Bc, 2) + " ln N)/N." : K.fmt(Ac, 2) + "/N.");
       K.ui.check("#ck-point", Math.abs(diff) <= bound ? "ok" : Math.abs(diff) <= 4 * bound ? "warn" : "bad", K.fmt(diff, 2),
-        "At x\u00a0= " + where(p) + ", " + sumText(N) + " = " + K.fmt(cur.atJ, Math.abs(cur.atJ) < tiny ? 2 : 5) + " against the mean " + (Math.abs(avg) < tiny ? "0" : K.fmt(avg, 5, { trim: true })) +
-        " of the limits " + K.fmt(p.left, 4, { trim: true }) + " and " + K.fmt(p.right, 4, { trim: true }) + own + ". The gap falls like " + (m === "fejer" ? "log N/N" : "1/N") +
-        (room < 1e-12 * pr.S ? "; with no change of slope across the jump and no other jump, only rounding is allowed." : "; the slopes and the other jumps allow " + K.fmt(bound, 2) + " here."));
+        "At x\u00a0= " + where(p) + " " + (m === "fejer" ? "the Fejér means" : m === "lanczos" ? "the Lanczos sums" : "the partial sums") + " tend to " + (Math.abs(avg) < tiny ? "0" : K.fmt(avg, 5, { trim: true })) +
+        ", the mean of the limits " + K.fmt(p.left, 4, { trim: true }) + " and " + K.fmt(p.right, 4, { trim: true }) + own + ", and the number is their gap from it. It falls like " + (m === "fejer" ? "log N/N" : "1/N") + allow);
     }
   }
 

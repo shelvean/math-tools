@@ -60,6 +60,10 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 <script src="vendor/mathjax@3.2.2/es5/tex-chtml.js" defer></script>
 <link rel="stylesheet" href="site.css?v=3">
 <link rel="stylesheet" href="toolkit.css?v=1">
+<style>
+/* the time read-out keeps its width while the run plays, so nothing moves */
+#time-out{min-width:10em;text-align:right}
+</style>
 </head>
 <body class="k-wide">
 <a class="skip" href="#main">Skip to main content</a>
@@ -703,6 +707,16 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
 
   var fix5 = function (v) { return K.fixed(v, 5); };
   function fmtT(t) { return t >= 1000 && isFinite(t) ? Math.round(t).toLocaleString("en-US") : K.fmt(t, 3, { trim: true }); }
+  /* the time in the read-out: as many decimals as the end time shows, padded
+     with figure spaces to its width, so that the read-out keeps its size */
+  function tPad(t, tE) {
+    if (!(tE > 0) || !isFinite(tE)) return fmtT(t);
+    var d = K.clamp(2 - Math.floor(Math.log10(tE)), 0, 8);
+    var f = function (v) { return v >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toFixed(d); };
+    var s = f(Math.max(0, t)), w = f(tE).length;
+    while (s.length < w) s = String.fromCharCode(0x2007) + s;
+    return s;
+  }
   function showStats() {
     var R = res;
     K.$("#s-eps").textContent = K.fmt(st.eps, 3, { trim: true });
@@ -1001,8 +1015,16 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       P.points(ka, kp, { color: pal.ink, r: 1.9, alpha: 0.6 });
       P.points(ka, kr, { color: pal.ink, r: 1.9, alpha: 0.6 });
     }
-    K.$("#slow-title").textContent = "Slow flow, a = " + K.fmt(an, 3);
+    cornerText(P, "a = " + K.fmt(an, 3));
     P.cv.setAttribute("aria-label", "The averaged rates da/dτ and dφ/dτ against the amplitude a, with their zeros" + (cv.conservative ? "; da/dτ is zero for every a" : "") + ".");
+  }
+  /* a value that changes with the time, drawn in the plot's top right corner
+     rather than in its title, so that the title keeps its length while the
+     run plays */
+  function cornerText(P, str) {
+    var c = P.ctx;
+    c.save(); c.font = "500 11.5px " + P.pal.font; c.fillStyle = P.pal.faint; c.textAlign = "right"; c.textBaseline = "middle";
+    c.fillText(str, P.r.x1, P.r.y0 - 13); c.restore();
   }
   function drawPhase(P, ctx) {
     var pal = P.pal, sr = pal.series, s = res.s, cv = res.slow.curve, i, R = 0;
@@ -1041,7 +1063,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       P.line(cx, cy, rt.stable ? { color: sr[3], width: 1.5, dash: [6, 4] } : { color: sr[3], width: 1.4, dash: [1.5, 3.5] });
     });
     if (k >= 0) P.points([s.y[k]], [s.v[k]], { color: pal.ink, r: 3.4, halo: true });
-    K.$("#slow-title").textContent = "Phase plane, t = " + K.fmt(st.t, 3, { trim: true });
+    cornerText(P, "t = " + fmtT(st.t));
     P.cv.setAttribute("aria-label", "The solution in the phase plane (y, y′)" + (circles.length ? ", with the predicted limit cycles as circles" : "") + ".");
   }
 
@@ -1055,6 +1077,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
   }
   function legends() {
     var p = K.pal(), s = p.series;
+    K.$("#slow-title").textContent = st.view === "phase" ? "Phase plane" : "Slow flow";
     legend("#leg-sol", [{ label: "solution", color: p.ink, kind: "band" }, { label: "multiple scales", color: s[1] }]
       .concat(st.dense ? [] : [{ label: "envelope ±a", color: p.faint, kind: "dash" }]).concat([{ label: "regular expansion", color: s[2] }]));
     if (st.view === "flow") {
@@ -1118,7 +1141,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     solPlot.render(); slowPlot.render(); errPlot.render();
     timeInput.value = tE > 0 ? Math.round(1000 * st.t / tE) : 0;
     timeInput.style.setProperty("--p", (tE > 0 ? 100 * st.t / tE : 0) + "%");
-    K.$("#time-out").textContent = res ? "t = " + fmtT(st.t) + " of " + fmtT(tE) : "";
+    K.$("#time-out").textContent = res ? "t = " + tPad(st.t, tE) + " of " + tPad(tE, tE) : "";
   }
 
   var timeInput = K.$("#r-time");
