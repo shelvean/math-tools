@@ -1310,9 +1310,335 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     c.restore();
   }
   /* -------------------------------------------------------------------
+     The graphics card draws the plate where it can
+     ------------------------------------------------------------------- */
+  /* WebGL 2 of the browser itself: no library and nothing fetched. The values
+     at the nodes go to the card as a texture, scaled to the range of the color
+     bar, and every pixel takes the bilinear interpolant of the four nodes
+     around it. That is the grid function and nothing more: it stays between
+     the node values, so the picture cannot show a wiggle that the iterate
+     does not have. Only the light on the surface uses smoothed slopes
+     (centered differences at the nodes, interpolated). The level curves, the
+     grid lines and the edge of the plate are drawn in the same pass from the
+     distance to them in pixels. The canvas drawing below stays as the
+     fallback: no WebGL 2, ?gl=0, a lost context, or a slow card while the
+     picture moves. */
+  var GLR = (function () {
+    var disabled = /[?&]gl=0(&|$)/.test(location.search), cvs = null, gl = null, dead = false;
+    var progFlat = null, progSurf = null, progEdge = null, quad = null, grid = null, gridN = 0, gridKey = "", texF = null, texM = null, idF = null, lutOf = null;
+    var slow = false, times = 0, buf = null, MAXL = 12;
+    var HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
+    var COMMON = [
+      "uniform sampler2D uF, uMap;",
+      "uniform vec2 uNM;",               /* cells across and up */
+      "uniform float uInvH;",
+      "vec3 fF(ivec2 p) { return texelFetch(uF, clamp(p, ivec2(0), textureSize(uF, 0) - 1), 0).rgb; }",
+      /* value in units of the color bar, and the smoothed slopes per cell, at a point of the plate */
+      "vec3 field(vec2 w) {",
+      "  vec2 g = clamp(w * uInvH, vec2(0.0), uNM), b = min(floor(g), uNM - 1.0), t = g - b; ivec2 ib = ivec2(b);",
+      "  return mix(mix(fF(ib), fF(ib + ivec2(1, 0)), t.x), mix(fF(ib + ivec2(0, 1)), fF(ib + ivec2(1, 1)), t.x), t.y);",
+      "}"].join("\n") + "\n";
+    var PAINT = [
+      "uniform float uPx;",
+      "uniform vec2 uLineA;",            /* how strong a light and a deep level curve is */
+      "uniform float uLev[" + MAXL + "];",
+      "uniform int uNL;",
+      "uniform vec3 uInk;",
+      "out vec4 o;",
+      "vec3 mapc(float t) { return texture(uMap, vec2(clamp(t, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb; }",
+      /* how much of the pixel the nearest level curve covers, for a half-width of hw pixels */
+      "float curves(float t, float hw) {",
+      "  float d = 1e9; for (int i = 0; i < " + MAXL + "; i++) { if (i >= uNL) break; d = min(d, abs(t - uLev[i])); }",
+      "  float g = length(vec2(dFdx(t), dFdy(t)));",
+      /* no curve where the values are level over a whole patch */
+      "  return (1.0 - smoothstep(hw - 0.5, hw + 0.5, d / max(g, 1e-30))) * smoothstep(1.5e-6, 1.5e-5, g * uPx);",
+      "}",
+      /* light curves on dark colors of the map and deep ones on light colors */
+      "vec3 lined(vec3 c, vec3 c0, float cov) {",
+      "  float L = dot(c0, vec3(0.2126, 0.7152, 0.0722));",
+      "  return L < 0.42 ? mix(c, vec3(1.0), uLineA.x * cov) : mix(c, vec3(0.114, 0.118, 0.157), uLineA.y * cov);",
+      "}"].join("\n") + "\n";
+    var VS_FLAT = HEAD + "in vec2 aP;\nvoid main() { gl_Position = vec4(aP, 0.0, 1.0); }\n";
+    var FS_FLAT = HEAD + COMMON + PAINT + [
+      "uniform vec4 uWin;",              /* the plane at pixel (0, 0), and its step per pixel */
+      "void main() {",
+      "  float t = field(uWin.xy + gl_FragCoord.xy * uWin.zw).x; vec3 c0 = mapc(t);",
+      "  o = vec4(lined(c0, c0, curves(t, 0.45 * uPx)), 1.0);",
+      "}"].join("\n") + "\n";
+    var SCREEN = [
+      "uniform vec4 uRot, uScr;",        /* cos and sin of the turn and the tilt; center on the screen, scale, height of the whole range */
+      "uniform vec4 uCen;",              /* center of the plate, 2/W, 2/H */
+      "uniform vec2 uAB;",
+      "uniform float uDepth;",
+      /* where a point of the sheet lands: x and y in pixels of the page, and its depth */
+      "vec3 screen(vec2 w) {",
+      "  float z = uScr.w * (clamp(field(w).x, 0.0, 1.0) - 0.5);",
+      "  vec2 d = w - uCen.xy; float a = d.x * uRot.x + d.y * uRot.y, b = -d.x * uRot.y + d.y * uRot.x;",
+      "  return vec3(uScr.x + uScr.z * a, uScr.y - uScr.z * (b * uRot.z + z * uRot.w), -(z * uRot.z - b * uRot.w) * uDepth);",
+      "}"].join("\n") + "\n";
+    var VS_SURF = HEAD + COMMON + SCREEN + [
+      "in vec2 aP;",
+      "out vec2 vW;",
+      "void main() {",
+      "  vec2 w = aP * uAB; vW = w; vec3 s = screen(w);",
+      "  gl_Position = vec4(s.x * uCen.z - 1.0, 1.0 - s.y * uCen.w, s.z, 1.0);",
+      "}"].join("\n") + "\n";
+    /* the edge of the plate, where the side values are held: a ribbon of its own along the four sides,
+       as wide on the screen wherever the sheet is seen from, and a touch nearer the eye than the sheet */
+    var VS_EDGE = HEAD + COMMON + SCREEN + [
+      "in vec2 aP;",
+      "in vec3 aQ;",                     /* the other end of the piece, and which side of it this corner is on */
+      "uniform float uHalf;",
+      "out float vS;",
+      "void main() {",
+      "  vec3 s = screen(aP * uAB), e = screen(aQ.xy * uAB); vec2 d = e.xy - s.xy; float len = length(d);",
+      "  d = len > 1e-5 ? d / len : vec2(1.0, 0.0);",
+      /* ±1 at this end of the piece, ±2 at the far end, where the direction found here runs backward */
+      "  float side = sign(aQ.z) * (uHalf + 0.75), back = abs(aQ.z) > 1.5 ? -1.0 : 1.0;",
+      "  vec2 p = s.xy + vec2(-d.y, d.x) * side * back;",
+      "  vS = side;",
+      "  gl_Position = vec4(p.x * uCen.z - 1.0, 1.0 - p.y * uCen.w, s.z - 0.004, 1.0);",
+      "}"].join("\n") + "\n";
+    var FS_EDGE = HEAD + [
+      "in float vS;",
+      "uniform float uHalf, uPx;",
+      "uniform vec3 uInk;",
+      "out vec4 o;",
+      "void main() {",
+      "  float al = clamp((uHalf - abs(vS)) * uPx + 0.5, 0.0, 1.0);",
+      "  if (al <= 0.0) discard;",
+      "  o = vec4(uInk, al);",
+      "}"].join("\n") + "\n";
+    var FS_SURF = HEAD + COMMON + PAINT + [
+      "in vec2 vW;",
+      "uniform vec4 uRot, uScr;",
+      "uniform vec2 uAB;",
+      "uniform float uGrid;",            /* strength of the grid lines, 0 on a fine grid */
+      "void main() {",
+      "  vec3 f = field(vW); vec2 g = f.yz * uInvH * uScr.w;",
+      "  vec3 n = normalize(vec3(-(g.x * uRot.x + g.y * uRot.y), g.x * uRot.y - g.y * uRot.x, 1.0));",
+      "  vec3 eye = vec3(0.0, -uRot.w, uRot.z), lt = normalize(vec3(-0.42, -0.36, 0.83));",
+      "  if (dot(n, eye) < 0.0) n = -n;",
+      "  float sh = 1.0 + 0.5 * (dot(n, lt) - 0.83);",
+      "  vec3 c0 = mapc(f.x), c = c0;",
+      "  c = sh < 1.0 ? c * max(sh, 0.55) : mix(c, vec3(1.0), min(sh - 1.0, 0.22));",
+      "  c += 0.04 * pow(max(dot(n, normalize(lt + eye)), 0.0), 30.0);",
+      "  if (uGrid > 0.0) {",
+      "    vec2 q = vW * uInvH, dq = abs(fract(q + 0.5) - 0.5);",
+      "    vec2 wq = vec2(length(vec2(dFdx(q.x), dFdy(q.x))), length(vec2(dFdx(q.y), dFdy(q.y))));",
+      "    vec2 dd = dq / max(wq, vec2(1e-30)); float hw = 0.35 * uPx;",
+      "    c = mix(c, uInk, uGrid * (1.0 - smoothstep(hw - 0.5, hw + 0.5, min(dd.x, dd.y))));",
+      "  }",
+      "  c = lined(c, c0, curves(f.x, 0.5 * uPx));",
+      "  o = vec4(c, 1.0);",
+      "}"].join("\n") + "\n";
+    function compile(vs, fs) {
+      var p = gl.createProgram();
+      [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(function (d) {
+        var s = gl.createShader(d[0]);
+        gl.shaderSource(s, d[1]); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || "shader");
+        gl.attachShader(p, s);
+      });
+      gl.bindAttribLocation(p, 0, "aP"); gl.bindAttribLocation(p, 1, "aQ");
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "link");
+      var U = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (var i = 0; i < n; i++) { var nm = gl.getActiveUniform(p, i).name; U[nm.replace(/\[0\]$/, "")] = gl.getUniformLocation(p, nm); }
+      return { p: p, U: U };
+    }
+    function texture(filter) {
+      var t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    }
+    function init() {
+      if (gl || dead || disabled) return !!gl;
+      try {
+        cvs = document.createElement("canvas");
+        gl = cvs.getContext("webgl2", { alpha: false, antialias: true, depth: true, stencil: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
+        if (!gl) throw new Error("no WebGL 2");
+        cvs.addEventListener("webglcontextlost", function (e) { e.preventDefault(); gl = null; platePlot.invalidate(); });
+        cvs.addEventListener("webglcontextrestored", function () { dead = false; platePlot.invalidate(); });
+        progFlat = compile(VS_FLAT, FS_FLAT); progSurf = compile(VS_SURF, FS_SURF); progEdge = compile(VS_EDGE, FS_EDGE);
+        /* a software renderer draws a still well but is too slow to animate */
+        var dbg = gl.getExtension("WEBGL_debug_renderer_info"), who = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+        slow = /swiftshader|llvmpipe|software|basic render/i.test(who);
+        quad = gl.createVertexArray(); gl.bindVertexArray(quad);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        gl.bindVertexArray(null);
+        grid = null; gridKey = "";
+        texF = texture(gl.NEAREST); texM = texture(gl.LINEAR);
+        idF = null; lutOf = null;
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      } catch (err) { gl = null; dead = true; }
+      return !!gl;
+    }
+    /* the sheet: every cell of the grid cut into s by s pieces, so that its nodes are corners of the mesh */
+    function sheet(N, M) {
+      var s = Math.max(1, Math.min(6, Math.round(192 / Math.max(N, M)))), nu = N * s, nv = M * s, key = nu + "x" + nv;
+      if (gridKey === key && grid) return;
+      var n1 = nu + 1, P = new Float32Array(2 * n1 * (nv + 1)), I = new Uint32Array(6 * nu * nv), i, j, q = 0;
+      for (j = 0; j <= nv; j++) for (i = 0; i <= nu; i++) { P[q++] = i / nu; P[q++] = j / nv; }
+      for (q = 0, j = 0; j < nv; j++) for (i = 0; i < nu; i++) {
+        var a = j * n1 + i, b = a + 1, c = a + n1, d = c + 1;
+        if ((i + j) & 1) { I[q++] = a; I[q++] = b; I[q++] = c; I[q++] = b; I[q++] = d; I[q++] = c; }
+        else { I[q++] = a; I[q++] = b; I[q++] = d; I[q++] = a; I[q++] = d; I[q++] = c; }
+      }
+      /* the four sides, piece by piece: two triangles each, every corner knowing the other end */
+      var E = new Float32Array(30 * 2 * (nu + nv)), m = 0;
+      function piece(x0, y0, x1, y1) {
+        var c4 = [[x0, y0, x1, y1, -1], [x0, y0, x1, y1, 1], [x1, y1, x0, y0, -2], [x0, y0, x1, y1, 1], [x1, y1, x0, y0, 2], [x1, y1, x0, y0, -2]];
+        for (var t = 0; t < 6; t++) for (var u = 0; u < 5; u++) E[m++] = c4[t][u];
+      }
+      for (i = 0; i < nu; i++) { piece(i / nu, 0, (i + 1) / nu, 0); piece(i / nu, 1, (i + 1) / nu, 1); }
+      for (j = 0; j < nv; j++) { piece(0, j / nv, 0, (j + 1) / nv); piece(1, j / nv, 1, (j + 1) / nv); }
+      if (grid) { gl.deleteBuffer(grid.vb); gl.deleteBuffer(grid.ib); gl.deleteVertexArray(grid.va); gl.deleteBuffer(grid.eb); gl.deleteVertexArray(grid.ea); }
+      grid = { va: gl.createVertexArray(), vb: gl.createBuffer(), ib: gl.createBuffer(), ea: gl.createVertexArray(), eb: gl.createBuffer(), en: 12 * (nu + nv) };
+      gl.bindVertexArray(grid.ea);
+      gl.bindBuffer(gl.ARRAY_BUFFER, grid.eb); gl.bufferData(gl.ARRAY_BUFFER, E, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 20, 8);
+      gl.bindVertexArray(grid.va);
+      gl.bindBuffer(gl.ARRAY_BUFFER, grid.vb); gl.bufferData(gl.ARRAY_BUFFER, P, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, grid.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I, gl.STATIC_DRAW);
+      gl.bindVertexArray(null);
+      gridN = 6 * nu * nv; gridKey = key;
+    }
+    /* per node: the value as a fraction of the range of the color bar, and the
+       centered differences of that fraction once it is held inside the range */
+    function uploadField(o) {
+      var nx = o.nx, ny = o.ny, n = nx * ny, D = o.data, lo = o.lo, inv = 1 / (o.hi - o.lo || 1), i, j, k;
+      if (!buf || buf.length !== 4 * n) buf = new Float32Array(4 * n);
+      for (k = 0; k < n; k++) buf[4 * k] = (D[k] - lo) * inv;
+      function cl(q) { var v = buf[4 * q]; return v < 0 ? 0 : v > 1 ? 1 : v; }
+      for (j = 0; j < ny; j++) for (i = 0; i < nx; i++) {
+        k = j * nx + i;
+        var il = i > 0 ? k - 1 : k, ir = i < nx - 1 ? k + 1 : k, jl = j > 0 ? k - nx : k, jr = j < ny - 1 ? k + nx : k;
+        buf[4 * k + 1] = (cl(ir) - cl(il)) / (ir - il);
+        buf[4 * k + 2] = (cl(jr) - cl(jl)) * nx / (jr - jl);
+        buf[4 * k + 3] = 0;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, texF);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, nx, ny, 0, gl.RGBA, gl.FLOAT, buf);
+    }
+    function rgb(css) {
+      var m = /^#([0-9a-f]{6})$/i.exec(css), n;
+      if (m) { n = parseInt(m[1], 16); return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
+      m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/.exec(css);
+      return m ? [m[1] / 255, m[2] / 255, m[3] / 255] : [1, 1, 1];
+    }
+    /* sizes, textures and the uniforms both pictures share */
+    function prepare(prog, o) {
+      var W = o.P.cv.width, H = o.P.cv.height, U = prog.U, lut = K.cmap(o.map).lut, i;
+      if (cvs.width !== W || cvs.height !== H) { cvs.width = W; cvs.height = H; }
+      gl.viewport(0, 0, W, H);
+      if (idF !== o.id) { uploadField(o); idF = o.id; }
+      if (lutOf !== lut) {
+        var px = new Uint8Array(256 * 4);
+        for (i = 0; i < 256; i++) { px[4 * i] = lut[3 * i]; px[4 * i + 1] = lut[3 * i + 1]; px[4 * i + 2] = lut[3 * i + 2]; px[4 * i + 3] = 255; }
+        gl.bindTexture(gl.TEXTURE_2D, texM);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        lutOf = lut;
+      }
+      gl.useProgram(prog.p);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texF); gl.uniform1i(U.uF, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texM); gl.uniform1i(U.uMap, 1);
+      gl.uniform2f(U.uNM, o.nx - 1, o.ny - 1); gl.uniform1f(U.uInvH, 1 / o.h); gl.uniform1f(U.uPx, o.P.dpr);
+      var lev = new Float32Array(MAXL), nl = Math.min(MAXL, o.levels.length), inv = 1 / (o.hi - o.lo || 1);
+      for (i = 0; i < nl; i++) lev[i] = (o.levels[i] - o.lo) * inv;
+      gl.uniform1fv(U.uLev, lev); gl.uniform1i(U.uNL, nl);
+      gl.uniform2f(U.uLineA, o.P.pal.dark ? 0.3 : 0.5, o.P.pal.dark ? 0.42 : 0.3);
+      var ink = rgb(o.P.pal.ink), bg = o.bg;
+      if (U.uInk) gl.uniform3f(U.uInk, ink[0], ink[1], ink[2]);
+      /* the part of the picture that the figure takes: its plot rectangle */
+      var r = o.P.r, d = o.P.dpr, x = Math.max(0, Math.floor(r.x0 * d)), y = Math.max(0, Math.floor(r.y0 * d));
+      var w = Math.min(W, Math.ceil(r.x1 * d)) - x, h = Math.min(H, Math.ceil(r.y1 * d)) - y;
+      gl.enable(gl.SCISSOR_TEST); gl.scissor(x, H - y - h, w, h);
+      gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      return { x: x, y: y, w: w, h: h, d: d };
+    }
+    function hand(c, b, t0) {
+      gl.flush();
+      c.drawImage(cvs, b.x, b.y, b.w, b.h, b.x / b.d, b.y / b.d, b.w / b.d, b.h / b.d);
+      /* three frames in a row that take over 45 ms: leave moving pictures to the canvas */
+      if (now() - t0 > 45) { if (++times >= 3) slow = true; } else times = 0;
+      return !gl.isContextLost();
+    }
+    return {
+      /* moving: the sweeps are playing or the surface is being turned */
+      ok: function (moving) { return init() && !(moving && slow); },
+      rgb: rgb,
+      /* o: P, ctx, id, data, nx, ny, h, lo, hi, map, levels, bg */
+      flat: function (o) {
+        if (!init()) return false;
+        try {
+          var t0 = now(), b = prepare(progFlat, o), P = o.P, H = P.cv.height, sx = (P.invX(1) - P.invX(0)) / b.d, sy = (P.invY(1) - P.invY(0)) / b.d;
+          gl.uniform4f(progFlat.U.uWin, P.invX(0), P.invY(0) + H * sy, sx, -sy);
+          gl.disable(gl.DEPTH_TEST);
+          gl.bindVertexArray(quad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          return hand(o.ctx, b, t0);
+        } catch (err) { return false; }
+      },
+      /* and: a, b, cx, cy, ca, sa, se, ce, X0, Y0, sc, zs, depth, grid */
+      surface: function (o) {
+        if (!init()) return false;
+        try {
+          var t0 = now(), b = prepare(progSurf, o), U = progSurf.U, P = o.P;
+          var place = function (V) {
+            gl.uniform2f(V.uAB, o.a, o.b);
+            gl.uniform4f(V.uRot, o.ca, o.sa, o.se, o.ce);
+            gl.uniform4f(V.uScr, o.X0, o.Y0, o.sc, o.zs);
+            gl.uniform4f(V.uCen, o.cx, o.cy, 2 / P.W, 2 / P.H);
+            gl.uniform1f(V.uDepth, o.depth);
+          };
+          sheet(o.nx - 1, o.ny - 1);
+          place(U); gl.uniform1f(U.uGrid, o.grid);
+          gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND);
+          gl.bindVertexArray(grid.va); gl.drawElements(gl.TRIANGLES, gridN, gl.UNSIGNED_INT, 0);
+          /* the edge over it: hidden where the sheet rises in front, and blended at its own two sides */
+          var E = progEdge.U, ink = rgb(P.pal.ink);
+          gl.useProgram(progEdge.p);
+          gl.uniform1i(E.uF, 0); gl.uniform2f(E.uNM, o.nx - 1, o.ny - 1); gl.uniform1f(E.uInvH, 1 / o.h);
+          place(E); gl.uniform1f(E.uHalf, 0.65); gl.uniform1f(E.uPx, P.dpr); gl.uniform3f(E.uInk, ink[0], ink[1], ink[2]);
+          gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE); gl.depthMask(false);
+          gl.bindVertexArray(grid.ea); gl.drawArrays(gl.TRIANGLES, 0, grid.en);
+          gl.depthMask(true); gl.disable(gl.BLEND);
+          gl.bindVertexArray(null);
+          return hand(o.ctx, b, t0);
+        } catch (err) { return false; }
+      }
+    };
+  })();
+  /* the color behind the figure, around the surface */
+  var bgCache = { dark: null, c: null };
+  function figureBg(P) {
+    if (bgCache.dark === P.pal.dark && bgCache.c) return bgCache.c;
+    var el = P.cv, c = null;
+    while (el && el.nodeType === 1 && !c) {
+      var b = getComputedStyle(el).backgroundColor, m = /rgba?\(([^)]+)\)/.exec(b || ""), parts = m ? m[1].split(/[,\s\/]+/) : null;
+      if (parts && (parts.length < 4 || +parts[3] > 0.99)) c = GLR.rgb(b);
+      el = el.parentNode;
+    }
+    bgCache = { dark: P.pal.dark, c: c || GLR.rgb(P.pal.plate || "#ffffff") };
+    return bgCache.c;
+  }
+  function glField(P, c, d) {
+    var G = ctx.G;
+    return { P: P, ctx: c, id: ctx.key + "|" + liveVer + "|" + st.view, data: d.data, nx: G.nx, ny: G.ny, h: G.h, lo: d.lo, hi: d.hi, map: d.map, levels: d.levels, bg: figureBg(P) };
+  }
+  function moving() { return !!dragAt || (typeof loop !== "undefined" && !!loop && loop.running); }
+  /* -------------------------------------------------------------------
      The plate as a surface z = value over the rectangle
      ------------------------------------------------------------------- */
-  /* Painted cell by cell from the back to the front, which hides what lies
+  /* Without the graphics card:
+     painted cell by cell from the back to the front, which hides what lies
      behind a rise without sorting: in a parallel projection a cell can only
      be covered by cells nearer the eye in both grid directions. The level
      curves and the edge of the plate are stroked with their cells, so they
@@ -1340,6 +1666,14 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       var fz = f < d.lo ? d.lo : f > d.hi ? d.hi : f;
       px[n] = X0 + sc * u; py[n] = Y0 - sc * (w * se + zs * (fz - mid) * ce); pf[n] = f;
     }
+    var usedGL = false;
+    if (GLR.ok(moving())) {
+      var go = glField(P, c, d);
+      go.a = a; go.b = b; go.cx = cx; go.cy = cy; go.ca = ca; go.sa = sa; go.se = se; go.ce = ce; go.X0 = X0; go.Y0 = Y0; go.sc = sc;
+      go.zs = 2 * zmax; go.depth = 0.9 / (R + zmax); go.grid = Math.max(N, M) <= 40 ? (pal.dark ? 0.2 : 0.14) : 0;
+      usedGL = GLR.surface(go);
+    }
+    if (!usedGL) {
     /* columns and rows of cells, each from a node to the next one drawn */
     var is = [], js = [], q;
     for (q = 0; q < N; q += stride) is.push(q);
@@ -1394,6 +1728,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
       }
     }
     c.restore();
+    }
     /* which way x and y point, at the lower left */
     var ox = r.x0 + 30, oy = r.y1 - 24, len = 22;
     c.save();
@@ -1425,7 +1760,11 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     } else if (ev.type === "move" && dragAt && ev.buttons) {
       turnBy(-(ev.px - dragAt[0]) * 0.01, (ev.py - dragAt[1]) * 0.008);
       dragAt = [ev.px, ev.py];
-    } else if (ev.type !== "move") dragAt = null;
+    } else if (ev.type !== "move") {
+      /* a slow card left the turning to the canvas: now the still picture is its own again */
+      var was = dragAt; dragAt = null;
+      if (was) platePlot.invalidate();
+    }
   }
 
   function drawPlate(P, c) {
@@ -1438,9 +1777,13 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     P.setX(0, a).setY(0, b);
     P.begin();
     var d = viewData();
-    P.cached("plate|" + ctx.key + "|" + liveVer + "|" + st.view, function (P2, c2) {
-      P.field(d.data, G.nx, G.ny, { x0: 0, x1: a, y0: 0, y1: b, map: d.map, lo: d.lo, hi: d.hi, smooth: true });
-      if (d.levels.length) P.contours(d.data, G.nx, G.ny, d.levels, { x0: 0, x1: a, y0: 0, y1: b, color: lineColor(d), alpha: 1, width: 0.85 });
+    var useGL = GLR.ok(moving());
+    P.cached("plate|" + ctx.key + "|" + liveVer + "|" + st.view + "|" + (useGL ? "gl" : "cv"), function (P2, c2) {
+      /* the graphics card paints the colors and the level curves; without it, the canvas does */
+      if (!(useGL && GLR.flat(glField(P, c2, d)))) {
+        P.field(d.data, G.nx, G.ny, { x0: 0, x1: a, y0: 0, y1: b, map: d.map, lo: d.lo, hi: d.hi, smooth: true });
+        if (d.levels.length) P.contours(d.data, G.nx, G.ny, d.levels, { x0: 0, x1: a, y0: 0, y1: b, color: lineColor(d), alpha: 1, width: 0.85 });
+      }
       if (G.N <= 24) drawNodes(P, c2, d);
     });
     var r = P.r;
@@ -1697,7 +2040,7 @@ setTimeout(function(){document.documentElement.classList.remove("mj-pending")},4
     loop: loop,
     onStep: function () { if (live && live.k < CAP) { sweepLive(); renderLive(); } },
     onReset: function () { loop.pause(); resetLive(false); renderLive(); },
-    onChange: function (on) { if (on && live && (live.follow || liveDone())) { resetLive(false); renderLive(); } acc = 0; }
+    onChange: function (on) { if (on && live && (live.follow || liveDone())) { resetLive(false); renderLive(); } acc = 0; if (!on) platePlot.invalidate(); }
   });
 
   var fnF = K.ui.fn("#f-f", { vars: ["x", "y"], params: P, onChange: scheduleProblem, samples: [[0.31, 0.27], [0.62, 0.55], [0.93, 0.71], [0.15, 0.9]] });
