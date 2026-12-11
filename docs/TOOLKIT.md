@@ -33,7 +33,7 @@ does.
 | `toolkit.css` | The tool layout: figure plates, control panel, sliders, formula fields, checks | Only centrally |
 | `toolkit.js` | Global `K`: figures, color maps, the formula compiler, numerical routines, control wiring, page furniture (citation tabs, feedback dialog, usage events) | Only centrally |
 | `trefftz.js` | `K.trefftz`: space-time Trefftz solvers for heat and waves, used as optional benchmarks | Only centrally |
-| `trefftz2d.js` | `K.trefftz.wave2d`: a space-time Trefftz solver for waves in the plane, the benchmark of `wave2d.html` | Only centrally |
+| `trefftz2d.js` | `K.trefftz.wave2d`: a space-time Trefftz solver for waves in the plane, a method of `wave2d.html` and its benchmark | Only centrally |
 | `heat.html` | The reference tool page | — |
 | `vendor/mathjax@3.2.2/` | The local MathJax copy | No |
 
@@ -558,7 +558,7 @@ cells of `L/32` away from its jumps, and its jumps must lie on lines
 ### `K.trefftz.wave2d(problem, options)`
 
 `u_tt = c² (u_xx + u_yy) + f(x, y, t)` on a shape in the plane, `0 < t ≤ T`.
-It lives in its own file: load `trefftz2d.js?v=1` after `toolkit.js`.
+It lives in its own file: load `trefftz2d.js?v=2` after `toolkit.js`.
 
 ```js
 var job = K.trefftz.wave2d({
@@ -573,13 +573,28 @@ var job = K.trefftz.wave2d({
   u0: function (x, y) { ... }, v0: function (x, y) { ... } or null,
   f: function (x, y, t) { ... } or null,     /* force per unit mass */
   px: [...], py: [...], times: [...]         /* the check points and times */
-}, { corner: true });                        /* the edge turns inward somewhere */
+}, {
+  corner: true,                              /* the edge turns inward somewhere */
+  tol: 1e-5,                                 /* the error to aim for (at least 1e-4 with corner) */
+  lower: true,                               /* solve again two degrees lower, for a check */
+  frames: {                                  /* draw the run as it goes (optional) */
+    d: 0.01, NF: 200,                        /* the spacing wanted; frames at the times T f / NF */
+    box: [x0, x1, y0, y1],                   /* where to draw them (default the grid) */
+    inside: function (x, y) { ... },         /* > 0 where the energy counts (default everywhere) */
+    loss: true,                              /* share the outflow at an absorbing edge over the frames */
+    onStart: function (g) { ... },           /* g: {nx, ny, dx, dy, ox, oy, known, fs, n} */
+    onFrame: function (f, U, e) { ... }      /* f = 0 ... NF in order; e: {Ek, Ep, P, L} */
+  }
+});
 function pump() { if (!job.advance(performance.now() + 24)) setTimeout(pump, 0); else use(job); }
 job.progress()       /* 0 to 1 */
 job.plan             /* {Q, h, est, ms} or {off: "why not"}, once planned */
-job.vals[k][p]       /* u at times[k] and point p, once done */
+job.tents, job.phases, job.step  /* the size of the run, once it is set up */
+job.solved           /* true once the frames are all drawn and vals are final */
+job.vals[k][p]       /* u at times[k] and point p, once solved */
+job.lowerVals        /* the same, two degrees lower, once done (with lower or corner) */
 job.at(x, y, ts)     /* u at a point over ascending times, from the kept tents; null outside them */
-job.info             /* {Q, h, est, by: "data" | "energy" | "corner", lost, lower, ms, tents, shapes, ...} */
+job.info             /* {Q, h, est, by: "data" | "energy" | "corner", lost, lower, lowerQ, ms, tents, shapes, fs, points, terms, msFrames, ...} */
 ```
 
 Tent pitching: over a grid of triangles each node raises the time front
@@ -591,24 +606,58 @@ solved one by one, explicitly, and the scheme can only lose energy: stable for
 every tent. A curved edge cuts the triangles near it, integrated by rules
 exact for the polynomials; free space is a box `cT/2` wider on each side with
 absorbing walls. The plan takes `Q = 9` on the rectangle and in free space and
-7 on cut grids, and the coarsest `h` at which the data fit to `est ≤ 1e-4`
-within `budget` (12000 ms); it declines (`plan.off`) when even the finest
-affordable grid gives `est` over 3%, or the solve would take over 2.5 budgets.
+7 on cut grids, and among spacings `D/n` with `n` from 10 to 160 in steps of
+9%, the coarsest at which the data fit to `est ≤ tol` within `budget` (12000
+ms), else the finest within it. With `corner` it aims no lower than 1e-4,
+because the corner holds the error near 1e-3 or more however fine the grid. It
+declines (`plan.off`) when even the finest affordable grid gives `est` over
+3%, or the solve would take over 2.5 budgets.
 
-`info.est` is the error Trefftz expects of itself: the largest of ten times the
-misfit of the data (plus 0.06 times that of the force), 1.7 times the fraction
-of the energy lost when there is no force (`info.lost`; the energy leaving an
-absorbing edge is counted), and with a force and `corner`, the difference from
-a solve two degrees lower (`info.lower`, times 6 at a free or absorbing edge).
-Measured: about 6e-5 against the sine, cosine and Bessel series and against
-the spectral method at an absorbing edge; 2e-3 (rigid) and 2e-2 (free) at the
-reentrant corner of an L-shaped room, where the solution is singular, and
-`est` says so. Run it in slices from a timer: each slice keeps to its deadline
-but for the assembly of one new tent shape (up to about 100 ms at degree 9
-with a force). A finished job keeps only the tents of `keepBox` (default the
-shape's box; at most 64 MB, typically 3 to 20 MB) for `at()`; options `Q`, `h`,
-`budget` and `keep: false` override the plan and the store. Under Node it runs
-the same.
+`info.est` is the error Trefftz expects of itself: the largest of ten times
+the misfit of the data (plus 0.06 times that of the force), 1.7 times the
+fraction of the energy lost when there is no force (`info.lost`; the energy
+leaving an absorbing edge is counted), and with a force and `corner`, the
+difference from a solve two degrees lower (`info.lower`, times 6 at a free or
+absorbing edge). `est` is 1 to 2 times the true error on the examples.
+Measured against the sine, cosine and Bessel series: at `tol` 1e-5, 6e-6 on
+the rectangle and 9e-6 on a drum; at 1e-7, 6e-8 on the rectangle (3 s) and
+2.5e-7 on the drum (8 s). On an ellipse, against spectral elements, 3e-6 at
+1e-5; at 1e-7 the budget stops it at 1.4e-6. At the reentrant corner of an
+L-shaped room, where the solution is singular, `est` is 3e-3 (rigid) and 2e-2
+(free), and says so.
+
+Run it in slices from a timer: each slice keeps to its deadline but for the
+assembly of one new tent shape (up to about 100 ms at degree 9 with a force).
+A finished job keeps only the tents of `keepBox` (default the shape's box; at
+most 64 MB, typically 3 to 20 MB) for `at()`; options `Q`, `h`, `budget` and
+`keep: false` override the plan and the store. Under Node it runs the same.
+
+**Frames.** With `frames` the solver draws the run itself. As each tent rises
+past the times `T f / NF`, it evaluates the tent's polynomial, `u` and `u_t`,
+at the points beneath it on a lattice `h / ceil(h / d)` apart (`g.fs` points
+to a cell of the grid), and once the lowest front has passed a frame's time it
+calls `onFrame(f, U, e)`; the frames the fronts straddle wait in a ring, and
+frame 0 is the data, sent at once after `onStart`. The lattice has `g.nx` by
+`g.ny` points from `(g.ox, g.oy)`, spacing `g.dx` and `g.dy`, row by row;
+`g.known` marks the points that lie in the tents and, unless in free space, on
+or inside the edge (`g.n` of them), and `U` is zero elsewhere: past the edge a
+tent's polynomial answers to nothing, and where the shape cuts only a sliver
+from a triangle it can be huge there, so extend the frames yourself. `U` is
+reused, so copy what you keep. In `e`, `Ek = ½ Σ w u_t²` and
+`Ep = ½ c² Σ w |∇u|²` are summed over the points, with `∇u` by differences of
+fourth order (one-sided, of second order, at the edge) and `w` the part of
+each point's cell where `inside > 0` (8 by 8 samples where the cell is cut;
+the part in the cell of a point outside goes to its deepest neighbor inside);
+`P = Σ w f u_t` is the power of the force, to integrate over the frames for
+its work; `L` is the energy that has left through an absorbing edge, counted
+at the Gauss points of the tents' sides, each sharing its outflow over the
+frames by the time cell it stands for. Then `Ek + Ep − E(0) − W + L` stays
+within about 1e-4 of the largest energy (the lattice's own error; up to 5e-4
+near a curved edge), or shows what the tents lose at a reentrant corner
+(1.4e-2 at the L-shaped room's, free). The frames cost about 1.5 ns for each
+point, phase and entry of the tables (`info.terms`: 187, and 112 for the
+force, at degree 7; 359 and 300 at degree 9), which the plan counts in;
+`info.msFrames` is the time they took.
 
 ---
 
