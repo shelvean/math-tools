@@ -14,6 +14,9 @@
     return Array.prototype.filter.call(tool.querySelectorAll("canvas, svg, .js-plotly-plot"), function (el) {
       if (el.closest(".js-plotly-plot") && !el.classList.contains("js-plotly-plot")) return false;
       if (el.previousElementSibling && el.previousElementSibling.tagName === "CANVAS" && getComputedStyle(el).position === "absolute") return false;
+      /* a figure with a second layer or pixel-placed axis labels over it keeps its drawn size */
+      var box = el.parentElement;
+      if (el.tagName === "CANVAS" && box && (box.querySelectorAll("canvas").length > 1 || box.querySelector('[id*="label"]'))) return false;
       var r = el.getBoundingClientRect();
       return r.width >= 200 && r.height >= 150;
     });
@@ -57,6 +60,21 @@
     setTimeout(function () { busy = false; }, 60);
   }
   function later(ms) { clearTimeout(timer); timer = setTimeout(fit, ms); }
+  /* a panel opened by a button below the first screen is brought into view */
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest ? e.target.closest("button[aria-controls]") : null;
+    if (!b || !b.closest(".a-tool")) return;
+    var id = b.getAttribute("aria-controls");
+    setTimeout(function () {
+      var panel = document.getElementById(id);
+      if (!panel || b.getAttribute("aria-expanded") !== "true") return;
+      var r = panel.getBoundingClientRect();
+      if (r.height > 0 && (r.top > window.innerHeight - 120 || r.top < 0)) {
+        var calm = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+        panel.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
+      }
+    }, 80);
+  });
   window.addEventListener("load", function () { later(350); });
   window.addEventListener("resize", function () {
     if (busy || (window.innerWidth === lastW && window.innerHeight === lastH)) return;
