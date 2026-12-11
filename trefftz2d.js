@@ -1,5 +1,6 @@
-/* trefftz2d.js: a space-time Trefftz solver for waves in the plane, used
-   as an optional benchmark of high accuracy. Load after toolkit.js.
+/* trefftz2d.js: a space-time Trefftz solver for waves in the plane, of
+   high accuracy: a method of its own, drawn in frames, and a benchmark
+   for other methods. Load after toolkit.js.
 
    K.trefftz.wave2d(problem, options)   u_tt = c^2 (u_xx + u_yy) + f(x, y, t)
 
@@ -22,13 +23,23 @@
               disk: radius a), rf(theta) (polar)}, edge: "rigid" | "free" |
               "absorb" | "space", c, T, u0(x, y), v0(x, y) or null,
               f(x, y, t) or null, px, py: check points, times: check times }
-   options: { corner (the edge turns inward somewhere), Q, h, budget (ms),
+   options: { corner (the edge turns inward somewhere), Q, h, tol (the error
+              to aim for, default 1e-5: the coarsest grid whose estimate
+              meets it, else the finest within the budget), budget (ms),
               keep: false (keep no tents for at()), keepBox (where to keep
-              them: default the box of the shape) }
+              them: default the box of the shape), lower: true (solve
+              again two degrees lower, for a check), frames }
+   frames:  { d: the spacing wanted, NF: frames at the times T f / NF,
+              box: where to draw them (default the grid), inside(x, y) > 0
+              where the energy counts (default everywhere; with an edge the
+              frames hold values only on or inside it), loss: true
+              (spread the outflow at an absorbing edge over the frames),
+              onStart(grid), onFrame(f, U, {Ek, Ep, P, L}) }
 
-   Returns a job: { plan, advance(deadline) -> done, progress(), vals (at
-   the check points and times, once done), at(x, y, ts) (the solution at a
-   point over times, once done, when kept), info }.
+   Returns a job: { plan, advance(deadline) -> done, progress(), solved
+   (the frames are all drawn), vals (at the check points and times, once
+   solved), at(x, y, ts) (the solution at a point over times, once done,
+   when kept), lowerVals, info }.
    Runs under Node for testing. See docs/TOOLKIT.md. */
 (function (G) {
   "use strict";
@@ -302,6 +313,34 @@
       for (; i < nb; i++) for (b = 0; b < nq; b++) { var g2 = GW[b * nb + i], ub2 = b * nu, o3 = i * nu; for (j = 0; j < nu; j++) Mat[o3 + j] += g2 * GU[ub2 + j]; }
     }
   }
+  /* the outflow at an absorbing face, point by point: the energy that leaves
+     through it is the sum of (G y)^2 over its quadrature points (with a
+     particular solution, of (G y + GF phi)^2). Each point stands for the
+     times from lo to hi: the Gauss weights, laid end to end, part the time
+     line of each point of the edge into cells that hold the nodes in turn */
+  function latLoss(B, C, po, pw, nq, BF) {
+    var nb = B.nb, nF = BF ? BF.nb : 0, Gr = gauss(nq), n = 0, a, b, i, cum = new Float64Array(nq + 1);
+    for (a = 0; a < C.length; a += 5) if (pw[0] + pw[1] * C[a] + pw[2] * C[a + 1] > po[0] + po[1] * C[a] + po[2] * C[a + 1]) n += nq;
+    cum[0] = -1; for (b = 0; b < nq; b++) cum[b + 1] = cum[b] + Gr.w[b];
+    var lo = new Float64Array(n), hi = new Float64Array(n), G = new Float32Array(n * nb), GF = BF ? new Float32Array(n * nF) : null, q = 0, ts = new Float64Array(nq);
+    var V = new Float64Array(nq * nb), S1 = new Float64Array(nq * nb), S2 = new Float64Array(nq * nb);
+    var VF = BF ? new Float64Array(nq * nF) : null, F1 = BF ? new Float64Array(nq * nF) : null, F2 = BF ? new Float64Array(nq * nF) : null;
+    for (a = 0; a < C.length; a += 5) {
+      var x = C[a], y = C[a + 1], ws = C[a + 2], n1 = C[a + 3], n2 = C[a + 4];
+      var t0 = po[0] + po[1] * x + po[2] * y, J = pw[0] + pw[1] * x + pw[2] * y - t0;
+      if (!(J > 0)) continue;
+      for (b = 0; b < nq; b++) ts[b] = t0 + 0.5 * (Gr.x[b] + 1) * J;
+      evalTimes(B, x, y, ts, nq, V, S1, S2);
+      if (BF) evalTimes(BF, x, y, ts, nq, VF, F1, F2);
+      for (b = 0; b < nq; b++, q++) {
+        var sw = Math.sqrt(0.125 * ws * Gr.w[b] * J), o = b * nb;
+        lo[q] = t0 + 0.5 * (cum[b] + 1) * J; hi[q] = t0 + 0.5 * (cum[b + 1] + 1) * J;
+        for (i = 0; i < nb; i++) G[q * nb + i] = sw * (V[o + i] + n1 * S1[o + i] + n2 * S2[o + i]);
+        if (BF) for (i = 0; i < nF; i++) GF[q * nF + i] = sw * (VF[b * nF + i] + n1 * F1[b * nF + i] + n2 * F2[b * nF + i]);
+      }
+    }
+    return { n: n, lo: lo, hi: hi, G: G, GF: GF };
+  }
   /* a straight time-like face A-B as a curve rule */
   function segRule(L, nq) {
     var g = gauss(nq + 1), dx = L.B[0] - L.A[0], dy = L.B[1] - L.A[1], len = Math.sqrt(dx * dx + dy * dy), C = new Float64Array(5 * g.x.length);
@@ -315,10 +354,17 @@
      tent below in group g. With a forcing basis BF, Gf[g]: the bottoms with
      the particular solution of the tent below as trial (none for the data),
      and Hf: corr(edges) - bottoms with the own particular solution. With
-     pre, TC[g] = A^-1 Bm[g] and TF = A^-1 [Gf..., Hf] instead. A tent on a
-     sliver of the shape, whose functions are nearly dependent there, is
-     solved in the least squares sense with a small Tikhonov term. */
-  function assemble(B, shape, cache, BF, pre) {
+     pre, TC[g] = A^-1 Bm[g] and TF = A^-1 [Gf..., Hf] instead. On a sliver
+     of the shape the functions are nearly dependent and A is very badly
+     conditioned (pivots down to 1e-19 of the largest), yet LU with partial
+     pivoting is backward stable and the nearly null functions all but
+     vanish on the faces that carry the wave on, so the solve stays
+     accurate. Damping them costs accuracy: least squares with a Tikhonov
+     term of 1e-14 lost energy at the slivers and held the error near 1e-4
+     however high the degree. Only a system singular to working precision
+     falls back to it. With
+     lossOn, lat: the outflow at its absorbing faces point by point. */
+  function assemble(B, shape, cache, BF, pre, lossOn) {
     var nb = B.nb, nq = B.P + 1, A = new Float64Array(nb * nb), ng = shape.offs.length, Bm = [], k, i, j;
     var nF = BF ? BF.nb : 0, Gf = [], Hf = BF ? new Float64Array(nb * nF) : null;
     for (k = 0; k < ng; k++) { Bm.push(new Float64Array(nb * nb)); Gf.push(BF && shape.below[k] ? new Float64Array(nb * nF) : null); }
@@ -350,17 +396,30 @@
       }
     });
     /* at an absorbing edge y Lq y / 2 is the energy that leaves the tent */
-    var Lq = null;
+    var Lq = null, lat = [];
     shape.lats.forEach(function (L) {
       var C = L.curve || segRule(L, nq), po = L.po || L.pl[0], pw = L.pw || L.pl[1];
-      if (L.bc === "absorb") latRule(B, C, po, pw, L.bc, Lq || (Lq = new Float64Array(nb * nb)), nq);
-      else latRule(B, C, po, pw, L.bc, A, nq);
+      if (L.bc === "absorb") {
+        latRule(B, C, po, pw, L.bc, Lq || (Lq = new Float64Array(nb * nb)), nq);
+        if (lossOn) lat.push(latLoss(B, C, po, pw, nq, BF));
+      } else latRule(B, C, po, pw, L.bc, A, nq);
       if (BF) latRule(B, C, po, pw, L.bc, Hf, nq, BF, "corr");
     });
     if (Lq) for (i = 0; i < nb * nb; i++) A[i] += Lq[i];
-    var A0 = Float64Array.from(A), piv = luFactor(A, nb), umin = Infinity, umax = 0, out = { Bm: Bm, Gf: Gf, Hf: Hf, Lq: Lq, Et: Et, reg: false }, tmp = new Float64Array(nb);
+    var A0 = Float64Array.from(A), piv = luFactor(A, nb), umin = Infinity, umax = 0, out = { Bm: Bm, Gf: Gf, Hf: Hf, Lq: Lq, Et: Et, reg: false, lat: null }, tmp = new Float64Array(nb);
+    if (lat.length) {
+      /* one list for all the absorbing faces */
+      var nL = 0, oL = 0, nF2 = BF ? BF.nb : 0;
+      lat.forEach(function (r) { nL += r.n; });
+      out.lat = { n: nL, lo: new Float64Array(nL), hi: new Float64Array(nL), G: new Float32Array(nL * nb), GF: BF ? new Float32Array(nL * nF2) : null };
+      lat.forEach(function (r) {
+        out.lat.lo.set(r.lo, oL); out.lat.hi.set(r.hi, oL); out.lat.G.set(r.G, oL * nb);
+        if (BF) out.lat.GF.set(r.GF, oL * nF2);
+        oL += r.n;
+      });
+    }
     if (piv) for (i = 0; i < nb; i++) { var ui = Math.abs(A[i * nb + i]); umin = Math.min(umin, ui); umax = Math.max(umax, ui); }
-    if (!piv || !(umin > 1e-11 * umax)) {
+    if (!piv || !(umin > 1e-28 * umax)) {
       var N = new Float64Array(nb * nb), s2, mx = 0;
       for (i = 0; i < nb; i++) for (j = i; j < nb; j++) { s2 = 0; for (k = 0; k < nb; k++) s2 += A0[k * nb + i] * A0[k * nb + j]; N[i * nb + j] = N[j * nb + i] = s2; }
       for (i = 0; i < nb; i++) mx = Math.max(mx, N[i * nb + i]);
@@ -887,7 +946,7 @@
     }
     function matrices(sh) {
       var ta = now();
-      sh.M = assemble(B, sh, cache, BF, sh.pre);
+      sh.M = assemble(B, sh, cache, BF, sh.pre, !!(FR && FR.lossOn));
       nShapes++; if (sh.pre) nPre++; if (sh.M.reg) nReg++;
       tAsm += now() - ta;
     }
@@ -985,9 +1044,233 @@
       for (var r = 0; r < n; r++) out[r] = a[o + r];
       return out;
     }
+    /* ---------------------------------------------------------------
+       Frames: u at the times T f / NF on a lattice of fs x fs cells in
+       each square of the grid, written as the fronts pass. A point lies in
+       one triangle, and the tent over each of its three nodes always sees
+       it at the same offset, one of (2 fs + 1)^2: the spatial parts of the
+       functions are tabulated there once, so a tent costs a point one
+       product with its coefficients. That gives u in the tent as a
+       polynomial in tau, and from it the change of u and u and u_t at each
+       frame inside. A frame is complete once every point has passed it
+       and every node's front lies above it. Its energy: u_t from the
+       polynomials and grad u by differences of fourth order on the
+       lattice, each point weighted by the area of its cell inside.
+       At an absorbing edge each tent's outflow is spread over the frames
+       by the times of its quadrature points.
+       --------------------------------------------------------------- */
+    var FR = pb.frames ? framer(pb.frames) : null;
+    function framer(FO) {
+      var fs = Math.max(1, Math.ceil(hs / FO.d - 1e-9)), dx = hx / fs, dy = hy / fs, NF = FO.NF, bx = FO.box, ww = 2 * fs + 1, i2, j2, p, q, e, v2;
+      var a0 = -2, a1 = nx * fs + 2, b0 = -2, b1 = ny * fs + 2;
+      if (bx) {
+        a0 = Math.max(a0, Math.floor((bx[0] - X0) / dx) - 2); a1 = Math.min(a1, Math.ceil((bx[1] - X0) / dx) + 2);
+        b0 = Math.max(b0, Math.floor((bx[2] - Y0) / dy) - 2); b1 = Math.min(b1, Math.ceil((bx[3] - Y0) / dy) + 2);
+      }
+      /* the points: each in the triangle of the grid that holds it, if that has tents */
+      var gw = a1 - a0 + 1, gh = b1 - b0 + 1, pid = new Int32Array(gw * gh).fill(-1), at = [], ent = [];
+      var V3 = [[[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 1], [0, 1]]], inside = FO.inside, cut = !!(inside && pb.bounded);
+      for (j2 = b0; j2 <= b1; j2++) for (i2 = a0; i2 <= a1; i2++) {
+        if (i2 < 0 || j2 < 0 || i2 > nx * fs || j2 > ny * fs) continue;
+        var ci = Math.min(nx - 1, Math.floor(i2 / fs)), cj = Math.min(ny - 1, Math.floor(j2 / fs)), al = i2 - ci * fs, be = j2 - cj * fs, ty = al >= be ? 0 : 1, c0 = cls[vid(ci, cj)];
+        if (c0 < 0 || !classes[c0].ins[ty]) continue;
+        /* with an edge, only the points on it or inside: past it nothing holds
+           a tent's polynomial, and on a sliver of the shape it can be huge there */
+        if (cut && !(inside(X0 + i2 * dx, Y0 + j2 * dy) > -1e-12)) continue;
+        var fx = al / fs, fy = be / fs, L3 = ty === 0 ? [1 - fx, fx - fy, fy] : [1 - fy, fx, fy - fx];
+        pid[(j2 - b0) * gw + i2 - a0] = at.length; at.push((j2 - b0) * gw + i2 - a0);
+        for (q = 0; q < 3; q++) { var dv = V3[ty][q]; ent.push(ci + dv[0], cj + dv[1], L3[q], (al - fs * dv[0] + fs) * ww + be - fs * dv[1] + fs); }
+      }
+      var np2 = at.length, fl = new Float64Array(3 * np2), fo = new Int32Array(3 * np2), ptr = new Int32Array(Nv + 1);
+      var xs = new Float64Array(np2), ys = new Float64Array(np2), wt = new Float64Array(np2), acc2 = new Float64Array(np2), phi2 = new Float64Array(np2), fnext = new Int32Array(np2).fill(1);
+      for (p = 0; p < np2; p++) for (q = 0; q < 3; q++) {
+        e = 4 * (3 * p + q);
+        var cc = col3(ent[e], ent[e + 1]);
+        fl[3 * p + cc] = ent[e + 2]; fo[3 * p + cc] = ent[e + 3];
+        if (ent[e + 2] > 1e-14) ptr[vid(ent[e], ent[e + 1]) + 1]++;
+      }
+      for (v2 = 0; v2 < Nv; v2++) ptr[v2 + 1] += ptr[v2];
+      var lst = new Int32Array(ptr[Nv]), fill = ptr.slice(0, Nv);
+      for (p = 0; p < np2; p++) for (q = 0; q < 3; q++) {
+        e = 4 * (3 * p + q);
+        if (ent[e + 2] > 1e-14) lst[fill[vid(ent[e], ent[e + 1])]++] = 3 * p + col3(ent[e], ent[e + 1]);
+      }
+      ent = null; fill = null;
+      var ox = X0 + a0 * dx, oy = Y0 + b0 * dy;
+      /* the share of the cell dx by dy around a point that is inside: 8 by 8
+         samples where its corners and its center do not agree */
+      function share(x, y) {
+        var n = 0, k, a, b;
+        var c5 = [inside(x - dx / 2, y - dy / 2), inside(x + dx / 2, y - dy / 2), inside(x - dx / 2, y + dy / 2), inside(x + dx / 2, y + dy / 2), inside(x, y)];
+        for (k = 0; k < 5; k++) if (c5[k] > 0) n++;
+        if (n === 5 || n === 0) return n / 5;
+        for (n = 0, a = 0; a < 8; a++) for (b = 0; b < 8; b++) if (inside(x + ((a + 0.5) / 8 - 0.5) * dx, y + ((b + 0.5) / 8 - 0.5) * dy) > 0) n++;
+        return n / 64;
+      }
+      for (p = 0; p < np2; p++) {
+        var g = at[p], x = ox + (g % gw) * dx, y2 = oy + Math.floor(g / gw) * dy;
+        xs[p] = x; ys[p] = y2; acc2[p] = pb.u0(x, y2);
+        wt[p] = (inside ? share(x, y2) : 1) * dx * dy;
+      }
+      /* the part of the shape in the cell of a point outside it goes to the
+         neighbor inside that lies deepest, one of the four nearest if it can */
+      if (cut) {
+        var seen = new Uint8Array(gw * gh), N4 = [1, 0, -1, 0, 0, 1, 0, -1], N8 = [1, 1, -1, 1, 1, -1, -1, -1];
+        for (p = 0; p < np2; p++) for (q = 0; q < 8; q++) {
+          var gq = at[p], iq = gq % gw + (q < 4 ? N4 : N8)[2 * (q & 3)], jq = Math.floor(gq / gw) + (q < 4 ? N4 : N8)[2 * (q & 3) + 1], g1 = jq * gw + iq;
+          if (iq < 0 || jq < 0 || iq >= gw || jq >= gh || pid[g1] >= 0 || seen[g1]) continue;
+          seen[g1] = 1;
+          var xq = ox + iq * dx, yq = oy + jq * dy, sq = share(xq, yq);
+          if (!(sq > 0)) continue;
+          var to2 = -1, deep = -Infinity;
+          for (var pass = 0; pass < 2 && to2 < 0; pass++) for (var r2 = 0; r2 < 4; r2++) {
+            var Nb = pass ? N8 : N4, i3 = iq + Nb[2 * r2], j3 = jq + Nb[2 * r2 + 1];
+            if (i3 < 0 || j3 < 0 || i3 >= gw || j3 >= gh || pid[j3 * gw + i3] < 0) continue;
+            var dp = inside(ox + i3 * dx, oy + j3 * dy);
+            if (dp > deep) { deep = dp; to2 = pid[j3 * gw + i3]; }
+          }
+          if (to2 >= 0) wt[to2] += sq * dx * dy;
+        }
+      }
+      /* the tables: entries sorted by the power of tau they multiply */
+      function entries(Bs) {
+        var P = Bs.Q + 2, pst = new Int32Array(P + 2), eb = [], ek = [];
+        for (var r = 0; r <= P; r++) {
+          pst[r] = eb.length;
+          for (var b = 0; b < Bs.nb; b++) { var s = r - Bs.t[b]; if (s < 0 || (s & 1) || (s >> 1) > ((Bs.m[b] + Bs.n[b]) >> 1)) continue; eb.push(b); ek.push(s >> 1); }
+        }
+        pst[P + 1] = eb.length;
+        return { P: P, pst: pst, eb: Int32Array.from(eb), ek: Int32Array.from(ek), n: eb.length };
+      }
+      var E = entries(B), EF = BF ? entries(BF) : null, tabs = [], tabsF = [];
+      function table(Bs, En, off) {
+        var xi = (Math.floor(off / ww) - fs) / fs * rx, eta = (off % ww - fs) / fs * ry, W = Bs.R + 1;
+        var X = legDer(Bs.Q, Bs.R, xi, Bs.X), Y = legDer(Bs.Q, Bs.R, eta, Bs.Y), out = new Float64Array(En.n);
+        for (var r = 0; r < En.n; r++) {
+          var b = En.eb[r], k2 = En.ek[r], m = Bs.m[b], n = Bs.n[b], bk = Bs.bin[k2], s = 0, j1 = Math.min(k2, m >> 1);
+          for (var jj = Math.max(0, k2 - (n >> 1)); jj <= j1; jj++) s += bk[jj] * X[m * W + 2 * jj] * Y[n * W + 2 * k2 - 2 * jj];
+          out[r] = s;
+        }
+        return out;
+      }
+      /* the frames not yet complete, in a ring: u and u_t at each point, and the outflow */
+      var R = Math.floor(3 * d * NF / T) + 4, RU = [], RV = [], cnt = new Int32Array(R), RL = new Float64Array(R), fLo = 1, Lsum = 0;
+      for (q = 0; q < R; q++) { RU.push(new Float64Array(np2)); RV.push(new Float64Array(np2)); }
+      var outG = new Float64Array(gw * gh), PP = E.P, aP = new Float64Array(PP + 1), inv = new Float64Array(PP + 2), sc = c / hs, f2 = pb.f;
+      var ye = new Float64Array(E.n), yf = new Float64Array(EF ? EF.n : 0);
+      for (q = 1; q <= PP + 1; q++) inv[q] = 1 / q;
+      /* u by Horner's rule: the sum of aP[r] t^r / r!, and its derivative */
+      function base(t) { var s = aP[PP]; for (var r = PP - 1; r >= 0; r--) s = aP[r] + t * s * inv[r + 1]; return s; }
+      function slope(t) { var s = aP[PP]; for (var r = PP - 1; r >= 1; r--) s = aP[r] + t * s * inv[r]; return s; }
+      /* grad u at lattice index g by differences, of fourth order where the points allow */
+      function diff(U, g, st, h, col, lim) {
+        var m1 = col >= 1 && pid[g - st] >= 0, m2 = col >= 2 && pid[g - 2 * st] >= 0, p1 = col + 1 < lim && pid[g + st] >= 0, p2 = col + 2 < lim && pid[g + 2 * st] >= 0, u0 = U[g];
+        if (m1 && m2 && p1 && p2) return (8 * (U[g + st] - U[g - st]) - (U[g + 2 * st] - U[g - 2 * st])) / (12 * h);
+        if (m1 && p1) return (U[g + st] - U[g - st]) / (2 * h);
+        if (p1 && p2) return (-3 * u0 + 4 * U[g + st] - U[g + 2 * st]) / (2 * h);
+        if (m1 && m2) return (3 * u0 - 4 * U[g - st] + U[g - 2 * st]) / (2 * h);
+        if (p1) return (U[g + st] - u0) / h;
+        if (m1) return (u0 - U[g - st]) / h;
+        return 0;
+      }
+      /* the energy of frame f from u and u_t at the points, and the power of the source */
+      function emit(f, U, V) {
+        var r, tf = T * f / NF, Ek = 0, Ep = 0, Pw = 0;
+        outG.fill(0);
+        for (r = 0; r < np2; r++) outG[at[r]] = U[r];
+        for (r = 0; r < np2; r++) {
+          var w = wt[r];
+          if (!(w > 0)) continue;
+          var g2 = at[r], gx2 = diff(outG, g2, 1, dx, g2 % gw, gw), gy2 = diff(outG, g2, gw, dy, Math.floor(g2 / gw), gh);
+          Ek += w * V[r] * V[r]; Ep += w * (gx2 * gx2 + gy2 * gy2);
+          if (f2) Pw += w * f2(xs[r], ys[r], tf) * V[r];
+        }
+        FO.onFrame(f, outG, { Ek: 0.5 * Ek, Ep: 0.5 * c * c * Ep, P: Pw, L: c * c * Lsum });
+      }
+      var self = {
+        fs: fs, n: np2, lossOn: !!FO.loss, R: R, terms: [E.n, EF ? EF.n : 0],
+        /* frame 0: the data */
+        start: function () {
+          var V0 = new Float64Array(np2);
+          if (pb.v0) for (var r = 0; r < np2; r++) V0[r] = pb.v0(xs[r], ys[r]);
+          if (FO.onStart) FO.onStart({ nx: gw, ny: gh, dx: dx, dy: dy, ox: ox, oy: oy, known: Uint8Array.from(pid, function (k3) { return k3 >= 0 ? 1 : 0; }), fs: fs, n: np2 });
+          emit(0, acc2, V0);
+        },
+        /* the points of the tent over v: y its coefficients, phv its own particular solution, or rest */
+        tent: function (v, y, phv, dt, tcen, rest) {
+          var n0 = ptr[v], n1 = ptr[v + 1], r, s, k3, f, slot, tf;
+          if (!rest) {
+            /* the coefficients in the order of the tables, gathered once for every point */
+            var eb = E.eb, pst = E.pst;
+            for (k3 = 0; k3 < E.n; k3++) ye[k3] = y[eb[k3]];
+            if (phv) { var ef = EF.eb, pf = EF.pst; for (k3 = 0; k3 < EF.n; k3++) yf[k3] = phv[ef[k3]]; }
+          }
+          for (var e2 = n0; e2 < n1; e2++) {
+            var id = lst[e2], pp = (id - id % 3) / 3, to = phi2[pp], tn = to + dt * fl[id];
+            f = fnext[pp];
+            if (rest) {
+              /* nothing moves: each frame the tent passes holds u as it is */
+              for (; f <= NF && (tf = T * f / NF) <= tn; f++) {
+                if (f >= fLo + R) throw new Error("The frames ran ahead of the fronts.");
+                slot = f % R; RU[slot][pp] = acc2[pp]; RV[slot][pp] = 0; cnt[slot]++;
+              }
+              fnext[pp] = f; phi2[pp] = tn;
+              continue;
+            }
+            var off = fo[id], Tb = tabs[off] || (tabs[off] = table(B, E, off));
+            for (r = 0; r <= PP; r++) { s = 0; for (k3 = pst[r]; k3 < pst[r + 1]; k3++) s += ye[k3] * Tb[k3]; aP[r] = s; }
+            if (phv) {
+              var TF2 = tabsF[off] || (tabsF[off] = table(BF, EF, off));
+              for (r = 0; r <= PP; r++) { s = 0; for (k3 = pf[r]; k3 < pf[r + 1]; k3++) s += yf[k3] * TF2[k3]; aP[r] += s; }
+            }
+            var a0 = acc2[pp] - base(sc * (to - tcen));
+            for (; f <= NF && (tf = T * f / NF) <= tn; f++) {
+              if (f >= fLo + R) throw new Error("The frames ran ahead of the fronts.");
+              var tau = sc * (tf - tcen);
+              slot = f % R; RU[slot][pp] = a0 + base(tau); RV[slot][pp] = sc * slope(tau); cnt[slot]++;
+            }
+            fnext[pp] = f;
+            acc2[pp] = a0 + base(sc * (tn - tcen));
+            phi2[pp] = tn;
+          }
+        },
+        /* the outflow of a tent at an absorbing edge, shared among the frames
+           by how much of each point's time cell falls before each */
+        loss: function (Lt, y, phv, tcen) {
+          var n = Lt.n, G = Lt.G, GF = phv ? Lt.GF : null, r, k3 = NF / T;
+          for (var q2 = 0; q2 < n; q2++) {
+            var s = 0, o = q2 * nb;
+            for (r = 0; r < nb; r++) s += G[o + r] * y[r];
+            if (GF) { var o2 = q2 * nF; for (r = 0; r < nF; r++) s += GF[o2 + r] * phv[r]; }
+            var ta = (tcen + Lt.lo[q2] / sc) * k3, tb = (tcen + Lt.hi[q2] / sc) * k3, m = s * s, f = Math.max(fLo, Math.ceil(ta - 1e-9));
+            /* in frame units: frame f takes what falls in (f - 1, f] */
+            for (; f <= NF; f++) {
+              if (f >= fLo + R) throw new Error("The frames ran ahead of the fronts.");
+              var part = tb - ta > 1e-12 ? (Math.min(tb, f) - Math.max(ta, f - 1)) / (tb - ta) : 1;
+              if (part > 0) RL[f % R] += m * part;
+              if (f >= tb) break;
+            }
+          }
+        },
+        /* the frames that every point has passed, below the lowest front mf */
+        flush: function (mf, last) {
+          while (fLo <= NF) {
+            var slot = fLo % R;
+            if (!last && (cnt[slot] < np2 || T * fLo / NF > mf)) break;
+            Lsum += RL[slot];
+            emit(fLo, RU[slot], RV[slot]);
+            cnt[slot] = 0; RL[slot] = 0; fLo++;
+          }
+        },
+        done: function () { return fLo > NF; }
+      };
+      return self;
+    }
+    var fronts = [0, 0, 0], frInfo = FR ? { fs: FR.fs, n: FR.n, ring: FR.R, terms: FR.terms } : null;
+    if (FR) FR.start();
     var tPre = now() - t0;
     var X3 = new Float64Array(3 * nb), y = new Float64Array(nb), rhs = new Float64Array(nb), PF = BF ? new Float64Array(4 * nF) : null;
-    var ntent = 0, nev = 0, nForced = 0, nSkip = 0, done = 0, kph = 0, li = 0, cur = null, run0 = now(), tIn = 0, tOut = 0, eOut = 0, eTop = 0, lastPh = false, en = null;
+    var ntent = 0, nev = 0, nForced = 0, nSkip = 0, done = 0, kph = 0, li = 0, cur = null, run0 = now(), tIn = 0, tOut = 0, eOut = 0, eTop = 0, lastPh = false, en = null, tFr = 0;
     function quad(Mq, z) { var sq = 0; for (var r = 0; r < nb; r++) { var t = 0, ro = r * nb; for (var q = 0; q < nb; q++) t += Mq[ro + q] * z[q]; sq += z[r] * t; } return sq; }
     function tent(ph, v, sh, steady, tcen) {
       var vi = v % NX, vj = (v - vi) / NX, ng = sh.ng, m3 = ng * nb, r, q, g, M;
@@ -1023,6 +1306,7 @@
           while (nextk[p2] < NC && tc[nextk[p2]] <= tn) { out[nextk[p2]][p2] = acc[p2]; nextk[p2]++; }
           phi[p2] = tn;
         }
+        if (FR) { var tr = now(); FR.tent(v, null, null, dt, tcen, true); tFr += now() - tr; }
         return;
       }
       /* a shape is assembled only if it should fit in the slice, or the slice
@@ -1060,6 +1344,7 @@
       }
       raise[v]++;
       var phv = BF && own ? phiOwn : null;
+      if (FR) { var tf2 = now(); FR.tent(v, y, phv, dt, tcen, false); if (M.lat) FR.loss(M.lat, y, phv, tcen); tFr += now() - tf2; }
       if (lst) for (e = 0; e < lst.length; e++) {
         id2 = lst[e]; p2 = (id2 - id2 % 3) / 3; to = phi[p2]; tn = to + dt * plam[id2];
         var xi = pxi[id2], eta = peta[id2], s3 = 0;
@@ -1091,10 +1376,14 @@
             if (((li & 31) === 0 || nShapes !== n0) && now() > deadline) return false;
           }
           li = 0; kph++;
+          /* the frames below the lowest front are complete */
+          if (FR) { var tl = now(); fronts[ph[0]] = ph[2]; FR.flush(Math.min(fronts[0], fronts[1], fronts[2]) * d, kph >= nph); tFr += now() - tl; }
           if (now() > deadline) return kph >= nph;
         }
         return true;
       },
+      framesDone: function () { return !FR || FR.done(); },
+      frameInfo: function () { return frInfo; },
       /* the energy of the data, in slices; true once done. Without a source
          the exact solution keeps the energy on every later front, less what
          leaves through an absorbing edge, so lost() is what the scheme has
@@ -1133,14 +1422,15 @@
       free: function () {
         live.forEach(function (sh) { sh.M = null; });
         live = []; shapes = {}; byPhase = {}; cache = {}; cur = null; lists = null; classes = null; cls = null; count = null; dom = null;
-        cf = cF = hasF = Dst = DFst = X3 = PF = null; plam = pxi = peta = phi = acc = nextk = byV = null;
+        cf = cF = hasF = Dst = DFst = X3 = PF = null; plam = pxi = peta = phi = acc = nextk = byV = null; FR = null;
       },
       energyDone: function () { return en ? en.v / Nv : 0; },
       result: function () {
         var mU = fit.mis, mF = fitF ? fitF.mis : [0, 0];
         return { vals: out, info: { Q: Q, h: hs, nx: nx, ny: ny, delta: delta, d: d, nb: nb, nF: nF, classes: classes.length, shapes: nShapes, pre: nPre, reg: nReg,
           tents: ntent, skipped: nSkip, forced: nForced, events: nev, misU: mU[1] > 0 ? Math.sqrt(mU[0] / mU[1]) : 0, misV: mU[3] > 0 ? Math.sqrt(mU[2] / mU[3]) : 0,
-          misF: mF[1] > 0 ? Math.sqrt(mF[0] / mF[1]) : 0, msPre: tPre, msAsm: tAsm, msRun: now() - run0, stored: (nslot * nb + nfslot * nF) * 4 } };
+          misF: mF[1] > 0 ? Math.sqrt(mF[0] / mF[1]) : 0, msPre: tPre, msAsm: tAsm, msRun: now() - run0, stored: (nslot * nb + nfslot * nF) * 4, phases: nph, eOut: eOut,
+          fs: frInfo ? frInfo.fs : 0, points: frInfo ? frInfo.n : 0, terms: frInfo ? frInfo.terms : 0, msFrames: tFr } };
       },
       /* u at (x, y) at the times ts (ascending), from the stored tents */
       at: function (x, y, ts) {
@@ -1202,20 +1492,25 @@
     misfitRows(gfun, Q, h, box, inside, stride || 1, acc, Infinity);
     return misfitOf(acc);
   }
-  /* time per tent, per shape and per check point, in ms, from runs in a browser engine */
-  var COST = { 7: { tent: 0.032, shape: 7.5, point: 0.06 }, 9: { tent: 0.048, shape: 22, point: 0.14 } };
+  /* time per tent, per shape and per check point, in ms, from runs in a browser engine;
+     the frames take about 1.6 ns per term of their tables, per point and phase */
+  var COST = { 7: { tent: 0.032, shape: 7.5, point: 0.06, terms: 187, termsF: 112 }, 9: { tent: 0.048, shape: 22, point: 0.14, terms: 359, termsF: 300 } };
   /* the plan, in slices: step(deadline) is true once result() is ready */
   function planner(pb, opt) {
     var sh = pb.sh, edge = pb.edge, c = pb.c, T = pb.T, bx = sh.box, space = edge === "space";
     var aligned = space || sh.kind === "rect", Q = opt.Q || (aligned ? 9 : 7), D = Math.max(bx[1] - bx[0], bx[3] - bx[2]);
     var Aa = space ? (bx[1] - bx[0] + c * T) * (bx[3] - bx[2] + c * T) : sh.A || (bx[1] - bx[0]) * (bx[3] - bx[2]), Pm = space ? 0 : sh.P || 2 * (bx[1] - bx[0] + bx[3] - bx[2]);
     var hh = 0, inside = space ? null : function (x, y) { return sh.s(x, y) > -1.5 * hh; };
-    var budget = opt.budget || 12000, delta = 0.9 / Math.sqrt(5), tol = opt.tol || 1e-4, best = null;
+    var budget = opt.budget || 12000, delta = 0.9 / Math.sqrt(5), tol = opt.tol || 1e-5, best = null;
+    /* where the edge turns inward the corner holds the error near 1e-3 or more
+       (see below), and a finer grid only costs time */
+    if (opt.corner) tol = Math.max(tol, 1e-4);
     var w0 = pb.v0 ? function (x, y) { return hh / c * pb.v0(x, y); } : null;
     var fts = [], k;
     if (pb.f) for (k = 0; k < 5; k++) fts.push(T * (k + 0.5) / 5);
     var cands = opt.h ? [opt.h] : [];
-    if (!opt.h) for (var n = 10; n <= 160; n = Math.ceil(n * 1.18)) cands.push(D / n);
+    /* steps of 9% in the spacing, about 30% in the work */
+    if (!opt.h) for (var n = 10; n <= 160; n = Math.ceil(n * 1.09)) cands.push(D / n);
     var ci = 0, cand = null, tasks = null, ti = 0, acc = null, out = null;
     function fAt(t) { return function (x, y) { return pb.f(x, y, t); }; }
     /* the next candidate: its cost, and the fits to make; false to stop */
@@ -1225,8 +1520,14 @@
       var d = delta * hh / c, raises = T / (3 * d) + 1.5;
       var nodes = space ? (bx[1] - bx[0] + c * T + 4 * hh) * (bx[3] - bx[2] + c * T + 4 * hh) / (hh * hh) : Aa / (hh * hh) + 1.5 * Pm / hh;
       var tents = nodes * raises, shapes = aligned ? 12 : 2.6 * Pm / hh;
-      var C = COST[Q === 9 ? 9 : 7], ms = tents * C.tent + shapes * C.shape + pb.px.length * C.point;
+      var C = COST[Q === 9 ? 9 : 7], ms = tents * C.tent + shapes * C.shape + pb.px.length * C.point, FO = opt.frames;
       if (opt.corner && pb.f) ms *= 1.35;
+      if (FO) {
+        /* the frames: points of the sub-lattice, each met once a phase; a source acts in only some tents */
+        var fsz = Math.max(1, Math.ceil(hh / FO.d - 1e-9)), dxf = hh / fsz, fb = FO.box;
+        var pts = (fb ? (fb[1] - fb[0]) * (fb[3] - fb[2]) : Aa + Pm * dxf) / (dxf * dxf);
+        ms += pts * ((T / d + 4.5) * (5e-5 + 1.6e-6 * (C.terms + (pb.f ? 0.5 * C.termsF : 0))) + 1.5e-5 * FO.NF);
+      }
       if (ms > budget && best) return false;
       cand = { Q: Q, h: hh, est: 0, ms: ms, tents: tents, misU: 0, misV: 0, misF: 0 };
       /* the misfit of the data, and of the source at a few times, on node patches */
@@ -1288,17 +1589,16 @@
       }
       if (!isFinite(fScale)) return offJob("The source has no finite value in places.");
     }
-    var job = { plan: null, done: false, vals: null, info: null, at: null }, S = null, S2 = null, stage = -1, dom = null, P = null, R1 = null, PL = null, ms = [0, 0, 0];
+    var job = { plan: null, done: false, solved: false, vals: null, info: null, at: null, lowerVals: null }, S = null, S2 = null, stage = -1, dom = null, P = null, R1 = null, PL = null, ms = [0, 0, 0];
     /* where the edge turns inward at a corner the solution is singular and the
        misfit of the data says nothing of the error. Without a source the
        energy the scheme lost measures it; with one, a second solve two
-       degrees lower */
-    var corner = !!opt.corner && !space && !!pb.f;
+       degrees lower, which opt.lower asks for in any case */
+    var corner = !!opt.corner && !space && !!pb.f, wantS2 = corner || !!opt.lower;
     job.progress = function () {
       if (job.done) return 1;
       if (!S) return 0;
-      if (corner) return 0.05 + 0.7 * S.progress() + (S2 ? 0.25 * S2.progress() : 0);
-      return 0.05 + (pb.f ? 0.95 : 0.88) * S.progress() + (stage >= 3 ? 0.07 * S.energyDone() : 0);
+      return 0.05 + (wantS2 ? 0.65 : pb.f ? 0.95 : 0.88) * S.progress() + (!pb.f && stage >= 3 ? 0.07 * S.energyDone() : 0) + (S2 ? 0.23 * S2.progress() : 0);
     };
     function relDiff(A, Bv) {
       var big = 0, worst = 0, i, p;
@@ -1342,27 +1642,32 @@
         if (used()) return false;
         var tb = now();
         S = solver(dom, { Q: P.Q, c: c, T: T, u0: pb.u0, v0: pb.v0, f: pb.f, fScale: fScale, px: pb.px, py: pb.py, times: pb.times,
-          keep: opt.keep === false ? null : (opt.keepBox || sh.box) });
+          keep: opt.keep === false ? null : (opt.keepBox || sh.box), frames: opt.frames || null, bounded: !space });
         ms[2] = now() - tb; stage = 2;
+        /* the size of the run, known before it starts */
+        job.tents = S.total; job.phases = S.nph; job.step = S.d;
         if (now() > deadline) return false;
       }
       if (stage === 2) {
         if (!S.advance(deadline)) return false;
         R1 = S.result(); stage = 3;
+        /* the frames are all drawn: the values at the check points are final */
+        job.vals = R1.vals; job.info = R1.info; job.solved = true;
         if (now() > deadline) return false;
       }
       if (stage === 3) {
         if (!pb.f && !S.energy(deadline)) return false;
         stage = 4;
+        if (!pb.f) job.info.lost = S.lost();
         if (now() > deadline) return false;
       }
-      if (corner && !S2) {
+      if (wantS2 && !S2) {
         if (used()) return false;
         S2 = solver(dom, { Q: P.Q - 2, c: c, T: T, u0: pb.u0, v0: pb.v0, f: pb.f, fScale: fScale, px: pb.px, py: pb.py, times: pb.times, keep: null });
         if (now() > deadline) return false;
       }
       if (S2 && !S2.advance(deadline)) return false;
-      job.vals = R1.vals; job.info = R1.info; job.info.ms = now() - t0;
+      job.info.ms = now() - t0;
       job.info.msPlan = ms[0]; job.info.msDomain = ms[1]; job.info.msSetup = ms[2];
       /* the error: from how well the polynomials fit the data and the source,
          or from the energy lost (an error of a damps about a fraction 2a/1.7
@@ -1373,9 +1678,10 @@
          absorbing edge, and by about all of it at a rigid one (runs against
          finite differences on N = 320) */
       if (S2) {
-        I.lower = relDiff(S2.result().vals, R1.vals);
+        job.lowerVals = S2.result().vals;
+        I.lower = relDiff(job.lowerVals, R1.vals); I.lowerQ = P.Q - 2;
         var eCorner = (edge === "rigid" ? 1 : 6) * I.lower;
-        if (eCorner > I.est) { I.est = eCorner; I.by = "corner"; }
+        if (corner && eCorner > I.est) { I.est = eCorner; I.by = "corner"; }
       }
       S.free(); S2 = null; dom = null; PL = null;
       job.at = S.at; job.done = true;
