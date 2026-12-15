@@ -168,7 +168,9 @@ canvas{display:block;width:100%;height:auto;}
 /* Touch screens held upright (phones, including Chrome's 980px-wide "Desktop site"
    mode, and portrait tablets): one canvas per row at full width */
 @media(max-width:1100px) and (pointer:coarse) and (orientation:portrait){
-  .canvas-grid{grid-template-columns:1fr;}}
+  .canvas-grid{grid-template-columns:1fr;margin-left:-1.5rem;margin-right:-1.5rem;}
+  .canvas-grid .pwrap-dark{border-radius:0;border-left:0;border-right:0;}
+  .a-tool .a-main.card{overflow:visible;}}
 
 /* Legend in phdr */
 .leg-items{display:flex;gap:.35rem;margin-left:auto;}
@@ -669,6 +671,74 @@ function getJoints(state){
   return j;
 }
 
+/* ── Reachable region ──
+   Both pendulums start at rest, so energy conservation caps the potential energy:
+   V(theta) <= E0. Scanning a grid of angles and keeping only configurations that
+   satisfy the cap gives the box every joint (and the bottom bob) can ever reach.
+   The canvases are zoomed to that box instead of to the full circle of radius
+   L1+...+LN, so the pendulum is drawn as large as possible while the bottom bob
+   still never leaves the canvas. */
+let reachAll=null, reachBob=null;
+function potential(th){
+  let V=0;
+  for(let i=0;i<N;i++){
+    let mBelow=0;for(let k=i;k<N;k++)mBelow+=masses[k];
+    V-=G*mBelow*lengths[i]*Math.cos(th[i]);
+  }
+  return V;
+}
+function computeReach(){
+  const thA=[],thB=[];
+  for(let i=0;i<N;i++){thA.push(stateA[i*2]);thB.push(stateB[i*2]);}
+  let vMax=0;for(let i=0;i<N;i++){let mb=0;for(let k=i;k<N;k++)mb+=masses[k];vMax+=G*mb*lengths[i];}
+  /* 2% of the full potential range absorbs integrator drift and grid spacing */
+  const E0=Math.max(potential(thA),hasPerturbation?potential(thB):-Infinity)+0.02*2*vMax;
+  const n=N===2?720:96, c=[],sn=[];
+  for(let a=0;a<n;a++){const th=-Math.PI+2*Math.PI*a/n;c.push(Math.cos(th));sn.push(Math.sin(th));}
+  const all={minX:0,maxX:0,minY:0,maxY:0}, bob={minX:Infinity,maxX:-Infinity,minY:Infinity,maxY:-Infinity};
+  function add(b,x,y){if(x<b.minX)b.minX=x;if(x>b.maxX)b.maxX=x;if(y<b.minY)b.minY=y;if(y>b.maxY)b.maxY=y;}
+  const L=lengths, mb=[];for(let i=0;i<N;i++){let s=0;for(let k=i;k<N;k++)s+=masses[k];mb.push(G*s*L[i]);}
+  for(let a=0;a<n;a++){
+    const V1=-mb[0]*c[a]; if(V1-mb[1]-(N===3?mb[2]:0)>E0)continue;
+    const x1=L[0]*sn[a],y1=L[0]*c[a];
+    for(let b=0;b<n;b++){
+      const V2=V1-mb[1]*c[b]; if(V2-(N===3?mb[2]:0)>E0)continue;
+      const x2=x1+L[1]*sn[b],y2=y1+L[1]*c[b];
+      if(N===2){add(all,x1,y1);add(all,x2,y2);add(bob,x2,y2);continue;}
+      for(let d=0;d<n;d++){
+        if(V2-mb[2]*c[d]>E0)continue;
+        const x3=x2+L[2]*sn[d],y3=y2+L[2]*c[d];
+        add(all,x1,y1);add(all,x2,y2);add(all,x3,y3);add(bob,x3,y3);
+      }
+    }
+  }
+  if(!isFinite(bob.minX)){const T=L.slice(0,N).reduce(function(p,q){return p+q;},0);
+    bob.minX=-T;bob.maxX=T;bob.minY=-T;bob.maxY=T;}
+  reachAll=all;reachBob=bob;
+  /* Trim each canvas's height to what its view needs (between 55% and 100% of its
+     width), so no blank band sits above the pivot and less scrolling is needed. */
+  fitHeight(pendCanvas,pendCtx,reachAll,27,46);
+  fitHeight(trailCanvas,trailCtx,reachBob,16,0);
+}
+function fitHeight(cv,ctx,box,PAD,topPx){
+  const W=cv._logW, bw=Math.max(box.maxX-box.minX,1e-6);
+  const s=(W-2*PAD)/bw;
+  const need=(box.maxY-Math.min(box.minY,topPx?-topPx/s:box.minY))*s+2*PAD;
+  const h=Math.round(Math.min(W,Math.max(0.55*W,need)));
+  if(h===cv._logH)return;
+  cv._logH=h;cv.width=Math.round(W*cv._sharp);cv.height=Math.round(h*cv._sharp);
+  ctx.setTransform(cv._sharp,0,0,cv._sharp,0,0);
+}
+/* Fit a world-space box into a W×H canvas with PAD px of air; topPx keeps room
+   above the pivot (y=0) for the support block. Returns pivot position and scale. */
+function fitView(box,W,H,PAD,topPx){
+  const bw=Math.max(box.maxX-box.minX,1e-6), bh=Math.max(box.maxY-box.minY,1e-6);
+  let s=Math.min((W-2*PAD)/bw,(H-2*PAD)/bh);
+  if(topPx&&box.minY*s>-topPx&&box.maxY>0) s=Math.min((W-2*PAD)/bw,(H-2*PAD-topPx)/(box.maxY-Math.min(box.minY,0)));
+  const top=Math.min(box.minY*s,topPx?-topPx:Infinity), bottom=box.maxY*s;
+  return{cx:W/2-(box.minX+box.maxX)/2*s, cy:H/2-(top+bottom)/2, scale:s};
+}
+
 /* ── Speed → color ── */
 function speedColor(speed,maxSpeed,dark){
   const r=Math.min(speed/maxSpeed,1);
@@ -688,16 +758,17 @@ function speedColor(speed,maxSpeed,dark){
 /* ── Draw pendulum ── */
 function drawPendulum(){
   const W=pendCanvas._logW,H=pendCanvas._logH;
-  /* Pivot at the centre and the full chain length reaching to within PAD of the
-     edge, so the bottom bob stays on the canvas even when it swings over the top. */
-  const PAD=22; /* largest bob radius (13) + shadow + a little air */
-  const cx=W/2, cy=H/2;
+  /* Zoom to the region the pendulum can reach (see computeReach), with PAD px
+     of air so the bobs are never cut off, and room for the support block. */
+  const K=1.5; /* rods, axles and bobs drawn 1.5x heavier so they read on a phone */
+  const PAD=27; /* largest bob radius (13*K) + shadow + a little air */
+  if(!reachAll)computeReach();
+  const view=fitView(reachAll,W,H,PAD,46);
+  const cx=view.cx, cy=view.cy, scale=view.scale;
   const dark=bgColor==='dark';
   pendCtx.fillStyle=dark?'#1a1a2e':'#ffffff';
   pendCtx.fillRect(0,0,W,H);
 
-  const totalLen=lengths.slice(0,N).reduce(function(a,b){return a+b;},0);
-  const scale=(Math.min(W,H)/2-PAD)/totalLen;
 
   function drawOne(state,color,alpha){
     const joints=getJoints(state);
@@ -711,7 +782,7 @@ function drawPendulum(){
 
       /* shadow */
       pendCtx.save();
-      pendCtx.strokeStyle='rgba(0,0,0,0.35)';pendCtx.lineWidth=6;pendCtx.lineCap='round';
+      pendCtx.strokeStyle='rgba(0,0,0,0.35)';pendCtx.lineWidth=6*K;pendCtx.lineCap='round';
       pendCtx.beginPath();pendCtx.moveTo(sx+2,sy+2);pendCtx.lineTo(ex+2,ey+2);pendCtx.stroke();
       pendCtx.restore();
 
@@ -720,22 +791,22 @@ function drawPendulum(){
       const nx=-dy/len,ny=dx/len;
       pendCtx.fillStyle=color;
       pendCtx.beginPath();
-      pendCtx.moveTo(sx+nx*3.5,sy+ny*3.5);pendCtx.lineTo(sx-nx*3.5,sy-ny*3.5);
-      pendCtx.lineTo(ex-nx*2.2,ey-ny*2.2);pendCtx.lineTo(ex+nx*2.2,ey+ny*2.2);
+      pendCtx.moveTo(sx+nx*3.5*K,sy+ny*3.5*K);pendCtx.lineTo(sx-nx*3.5*K,sy-ny*3.5*K);
+      pendCtx.lineTo(ex-nx*2.2*K,ey-ny*2.2*K);pendCtx.lineTo(ex+nx*2.2*K,ey+ny*2.2*K);
       pendCtx.closePath();pendCtx.fill();
       pendCtx.strokeStyle=dark?'rgba(255,255,255,0.25)':'rgba(0,0,0,0.15)';
       pendCtx.lineWidth=1;pendCtx.beginPath();
-      pendCtx.moveTo(sx+nx*3.5,sy+ny*3.5);pendCtx.lineTo(ex+nx*2.2,ey+ny*2.2);pendCtx.stroke();
+      pendCtx.moveTo(sx+nx*3.5*K,sy+ny*3.5*K);pendCtx.lineTo(ex+nx*2.2*K,ey+ny*2.2*K);pendCtx.stroke();
     }
 
     /* joint axles */
     for(let i=1;i<N;i++){
       const jt=joints[i],jx=cx+jt.x*scale,jy=cy+jt.y*scale;
-      pendCtx.beginPath();pendCtx.arc(jx,jy,5,0,Math.PI*2);
+      pendCtx.beginPath();pendCtx.arc(jx,jy,5*K,0,Math.PI*2);
       pendCtx.fillStyle=dark?'#555':'#999';pendCtx.fill();
       pendCtx.strokeStyle=dark?'rgba(255,255,255,0.6)':'rgba(0,0,0,0.3)';
       pendCtx.lineWidth=1.2;pendCtx.stroke();
-      pendCtx.beginPath();pendCtx.arc(jx,jy,2,0,Math.PI*2);
+      pendCtx.beginPath();pendCtx.arc(jx,jy,2*K,0,Math.PI*2);
       pendCtx.fillStyle=dark?'#ccc':'#666';pendCtx.fill();
     }
 
@@ -743,7 +814,7 @@ function drawPendulum(){
     for(let i=0;i<N;i++){
       const pt=joints[i+1],bx=cx+pt.x*scale,by=cy+pt.y*scale;
       const massRatio=masses[i]/Math.max.apply(null,masses.slice(0,N));
-      const radius=6+7*massRatio;
+      const radius=(6+7*massRatio)*K;
       pendCtx.beginPath();pendCtx.arc(bx+2,by+2,radius,0,Math.PI*2);
       pendCtx.fillStyle='rgba(0,0,0,0.3)';pendCtx.fill();
       const grad=pendCtx.createRadialGradient(bx-radius*0.3,by-radius*0.3,radius*0.1,bx,by,radius);
@@ -792,8 +863,9 @@ function drawTrail(){
   const W=trailCanvas._logW,H=trailCanvas._logH;
   const totalLen=lengths.slice(0,N).reduce(function(a,b){return a+b;},0);
   const maxSpeed=Math.sqrt(2*G*totalLen)*1.5;
-  const pad=30,usable=Math.min(W,H)-2*pad,scale=usable/(2*totalLen);
-  const cx=W/2,cy=H/2;
+  if(!reachBob)computeReach();
+  const view=fitView(reachBob,W,H,16,0);
+  const cx=view.cx,cy=view.cy,scale=view.scale;
   const dark=bgColor==='dark';
   trailCtx.fillStyle=dark?'#1a1a2e':'#ffffff';
   trailCtx.fillRect(0,0,W,H);
@@ -934,6 +1006,7 @@ function resetSimulation(){
     if(N===2){stateA=[t1,0,t2,0];stateB=[t1+perturbAmount,0,t2,0];}
     else{stateA=[t1,0,t2,0,t3,0];stateB=[t1+perturbAmount,0,t2,0,t3,0];}
     t=0;trailA.length=0;trailB.length=0;prevPosA=null;prevPosB=null;isRunning=true;
+    computeReach();
     /* show/hide B legend dot */
     document.getElementById('legB').style.display=
       (hasPerturbation&&showPendulum!=='A')?'':'none';
